@@ -231,6 +231,41 @@ fn create_folder(
 }
 
 #[tauri::command]
+fn move_folder(path: String, parent: String, state: State<'_, AppState>) -> Result<String, String> {
+    let root = notes_root(&state)?;
+    if path.is_empty() {
+        return Err("Корневую папку переместить нельзя".into());
+    }
+    let source = checked_folder(&root, &path)?;
+    let destination_parent = checked_folder(&root, &parent)?;
+    let canonical_root = checked_folder(&root, "")?;
+    if source != canonical_root.join(&path) || destination_parent != canonical_root.join(&parent) {
+        return Err("Нельзя перемещать папки через символические ссылки".into());
+    }
+    if destination_parent.starts_with(&source) {
+        return Err("Нельзя перенести папку внутрь самой себя".into());
+    }
+    let name = path.rsplit('/').next().unwrap_or_default();
+    if [&path, &parent].iter().any(|entry| {
+        entry
+            .split('/')
+            .any(|part| part.eq_ignore_ascii_case(".git") || part.eq_ignore_ascii_case(".assets"))
+    }) {
+        return Err("Служебную папку перемещать нельзя".into());
+    }
+    let destination = destination_parent.join(name);
+    if destination != source {
+        match fs::symlink_metadata(&destination) {
+            Ok(_) => return Err("Папка с таким именем уже существует".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        fs::rename(&source, &destination).map_err(|error| error.to_string())?;
+    }
+    Ok(library_path(&parent, name))
+}
+
+#[tauri::command]
 fn create_note(
     title: String,
     folder: String,
@@ -450,6 +485,7 @@ pub fn run() {
             let handle: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
                 list_library,
                 create_folder,
+                move_folder,
                 create_note,
                 read_note,
                 save_note,

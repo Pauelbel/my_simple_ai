@@ -108,14 +108,20 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 .button:disabled, .accent-button:disabled { opacity: .48; cursor: default; }
 .button:disabled { background: var(--raised); color: var(--muted); }
 .list-item-with-action { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-.list-delete {
+.note-row-with-pin { grid-template-columns: minmax(0, 1fr) auto auto; }
+.list-delete, .list-pin {
   display: grid; place-items: center; width: 24px; height: 24px; margin-inline-end: 3px; padding: 0;
   border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer;
 }
+.note-row-with-pin .list-delete { margin-inline-end: 0; }
+.list-pin:hover, .list-pin:focus-visible { background: var(--hover); color: var(--text); }
+.list-pin.pinned { color: #b57712; }
+.light .list-pin.pinned { color: #986209; }
+.list-pin.pinned svg { fill: currentColor; }
 .list-delete:hover:not(:disabled), .list-delete:focus-visible { background: var(--hover); color: var(--danger); }
 .list-delete:disabled { opacity: .45; cursor: default; }
 @media (hover: hover) {
-  .list-item-with-action:not(:hover, :focus-within) > .list-delete { opacity: 0; }
+  .list-item-with-action:not(.collection-row, :hover, :focus-within) > .list-delete { opacity: 0; }
 }
 .accent-button:disabled:hover { background: transparent; }
 .save-state { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; margin-right: 4px; }
@@ -140,6 +146,21 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 .folder-row { padding-inline-start: clamp(0px, calc(var(--depth) * 10px), 40px); }
 .folder-root:hover, .folder-row:hover, .note-card:hover { background: var(--hover); }
 .folder-root.active, .folder-row.active, .note-row.active { background: var(--selected); }
+.folder-root.drop-inside, .folder-row.drop-inside { background: var(--selected); box-shadow: inset 0 0 0 1px var(--accent); }
+.folder-row.drop-before { box-shadow: inset 0 2px var(--accent); }
+.folder-row.drop-after { box-shadow: inset 0 -2px var(--accent); }
+.folder-row.dragging-folder { opacity: .55; }
+.folder-drag-preview {
+  position: fixed; z-index: 10; pointer-events: none; display: flex; align-items: center; gap: 6px;
+  max-width: 224px; min-height: 30px; padding: 0 9px; border: 1px solid var(--accent); border-radius: 6px;
+  background: var(--raised); color: var(--text); box-shadow: 0 3px 12px rgb(0 0 0 / 22%);
+  font-size: 12px; font-weight: 600; animation: folder-pickup 120ms ease-out;
+}
+.folder-drag-preview svg { flex: none; color: var(--accent); }
+.folder-drag-preview span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@keyframes folder-pickup { from { opacity: 0; transform: scale(.94); } }
+@media (prefers-reduced-motion: reduce) { .folder-drag-preview { animation: none; } }
+.folder-select { touch-action: none; user-select: none; }
 .folder-select { display: flex; align-items: center; flex: 1; min-width: 0; min-height: 24px; padding: 0 5px 0 0; border: 0; }
 .folder-root span, .folder-select span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .folder-root svg, .folder-select svg { flex-shrink: 0; color: var(--muted); }

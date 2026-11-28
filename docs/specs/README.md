@@ -15,5 +15,5 @@
 
 - **Shell** — минимальная Rust/Tauri-часть, управляющая окнами и системной интеграцией.
 - **Frontend** — Svelte-интерфейс внутри системного WebView.
-- **Release build** — NSIS или AppImage с подписью обновлений.
+- **Release build** — установщик NSIS с подписью обновлений.
 - **Dev build** — `npm run tauri dev` с HMR и инспектором.

@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte'
 
-  let { width = $bindable(), storageKey, label, minWidth = 148, maxWidth = 360 }: {
+  let { width = $bindable(), storageKey, onCommit, label, minWidth = 148, maxWidth = 360 }: {
     width: number
-    storageKey: string
+    storageKey?: string
+    onCommit?: (width: number) => void
     label: string
     minWidth?: number
     maxWidth?: number
@@ -12,6 +13,7 @@
   let drag = $state<{ pointerId: number; startX: number; startWidth: number } | null>(null)
 
   onMount(() => {
+    if (!storageKey) return
     try {
       const stored = localStorage.getItem(storageKey)
       if (stored !== null && Number.isFinite(Number(stored))) setWidth(Number(stored))
@@ -25,6 +27,8 @@
   }
 
   function saveWidth() {
+    onCommit?.(width)
+    if (!storageKey) return
     try {
       localStorage.setItem(storageKey, String(width))
     } catch {

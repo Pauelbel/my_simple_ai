@@ -10,7 +10,6 @@ const desktop = new URL('../apps/desktop/', import.meta.url)
 const { version } = JSON.parse(await readFile(new URL('src-tauri/tauri.conf.json', desktop), 'utf8'))
 const formats = {
   'windows-x86_64': { directory: 'nsis', suffix: '-setup.exe' },
-  'linux-x86_64': { directory: 'appimage', suffix: '.AppImage' },
 }
 
 function assetName(platform) {

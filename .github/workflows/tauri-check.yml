@@ -22,24 +22,14 @@ env:
 
 jobs:
   package:
-    strategy:
-      matrix:
-        include:
-          - runner: windows-2025
-            target: x86_64-pc-windows-msvc
-            platform: windows-x86_64
-          - runner: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            platform: linux-x86_64
-    runs-on: ${{ matrix.runner }}
+    runs-on: windows-2025
     defaults:
       run:
         working-directory: apps/desktop
         shell: bash
     env:
-      TARGET: ${{ matrix.target }}
-      PLATFORM: ${{ matrix.platform }}
-      APPIMAGE_EXTRACT_AND_RUN: "1"
+      TARGET: x86_64-pc-windows-msvc
+      PLATFORM: windows-x86_64
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,19 +43,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-          targets: ${{ matrix.target }}
+          targets: ${{ env.TARGET }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/desktop/src-tauri
-          key: ${{ matrix.target }}
+          key: ${{ env.TARGET }}
           cache-workspace-crates: "false"
           cache-bin: "false"
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
-      - name: System libraries
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libdbus-1-dev librsvg2-dev libfuse2 patchelf xdg-utils
       - run: npm ci
       - run: npm run check
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
@@ -89,7 +74,7 @@ jobs:
       - run: node ../../scripts/tauri-release.mjs stage
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.platform }}
+          name: ${{ env.PLATFORM }}
           path: apps/desktop/release-packages/*
           if-no-files-found: error
 
@@ -133,12 +118,12 @@ jobs:
           }
           await writeFile(path, JSON.stringify(manifest, null, 2) + '\n')
           JS
-      - name: Publish both signed packages and the update manifest
+      - name: Publish the signed Windows package and the update manifest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes \
-            release-packages/windows-x86_64/* release-packages/linux-x86_64/* release-packages/latest.json
+            release-packages/windows-x86_64/* release-packages/latest.json
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
   publish_registry:
@@ -158,12 +143,10 @@ jobs:
           mkdir registry-assets
           cd registry-assets
           windows=My-Simple-AI_windows-x86_64-setup.exe
-          linux=My-Simple-AI_linux-x86_64.AppImage
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern "$windows" --pattern "$windows.sig" \
-            --pattern "$linux" --pattern "$linux.sig" --pattern latest.json
+            --pattern "$windows" --pattern "$windows.sig" --pattern latest.json
           printf '%s' "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           oras push "ghcr.io/${GITHUB_REPOSITORY,,}:$RELEASE_TAG" \
             --artifact-type application/vnd.my-simple-ai.desktop.release.v1 \
             --annotation "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            "$windows" "$windows.sig" "$linux" "$linux.sig" latest.json
+            "$windows" "$windows.sig" latest.json

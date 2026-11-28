@@ -2,21 +2,23 @@
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { onMount, tick } from 'svelte'
   import NotesSettings from './lib/NotesSettings.svelte'
+  import Collections from './lib/Collections.svelte'
   import Icon from './lib/Icon.svelte'
   import FieldFrame from './lib/FieldFrame.svelte'
   import DeleteDialog from './lib/DeleteDialog.svelte'
   import PanelDivider from './lib/PanelDivider.svelte'
   import MarkdownEditor from './lib/MarkdownEditor.svelte'
+  import { remapCollectionNotes } from './lib/collections-storage'
   import {
-    checkUpdate, createFolder, createNote, deleteNote, downloadUpdate, installUpdate, listLibrary, readNote, saveNote, setNotesRoot,
-    updatesEnabled, type NoteSummary,
+    checkUpdate, createFolder, createNote, deleteNote, downloadUpdate, getNotesRoot, installUpdate, listLibrary, readNote, saveNote, setNotesRoot,
+    moveFolder, relocatePath, updatesEnabled, type NoteSummary,
   } from './lib/bridge'
 
-  type Section = 'notes' | 'settings'
+  type Section = 'notes' | 'collections' | 'settings'
+  type FolderDrop = { target: string; position: 'before' | 'inside' | 'after' }
 
   let section: Section = $state('notes')
   let settingsBusy = $state(false)
-  let settingsChanged = $state(false)
   let noteFolderWidth = $state(176)
   let noteListWidth = $state(200)
   let dark = $state(true)
@@ -27,7 +29,16 @@
   let folders: string[] = $state([])
   let selectedFolder = $state('')
   let expandedFolders = $state(new Set<string>())
+  let folderOrder = $state<string[]>([])
+  let draggedFolder = $state('')
+  let dragPreview = $state({ x: 0, y: 0 })
+  let folderDrop = $state<FolderDrop>()
+  let folderPointer: { id: number; path: string; x: number; y: number; button: HTMLElement } | undefined
+  let suppressFolderClick = false
+  let libraryRoot = ''
   let notes: NoteSummary[] = $state([])
+  let pinnedNotes = $state(new Set<string>())
+  let pinsStorageKey = ''
   let activePath = $state('')
   let markdown = $state('')
   let savedMarkdown = ''
@@ -61,7 +72,7 @@
   let searchTerm = $derived(query.trim().toLocaleLowerCase('ru'))
   let filteredNotes = $derived(folderNotes.filter((note) =>
     `${note.title} ${note.excerpt}`.toLocaleLowerCase('ru').includes(searchTerm),
-  ))
+  ).sort((left, right) => Number(pinnedNotes.has(right.path)) - Number(pinnedNotes.has(left.path))))
   let activeNote = $derived(notes.find((note) => note.path === activePath))
   let navigating = $derived(loading || openingNote || saving || createBusy || deletingNote)
 
@@ -71,10 +82,15 @@
     return () => clearTimeout(timer)
   })
 
+  let orderedFolders = $derived.by(() => {
+    const rank = new Map(folderOrder.map((path, index) => [path, index]))
+    return [...folders].sort((a, b) =>
+      (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity) || a.localeCompare(b, 'ru', { numeric: true }))
+  })
+
   let visibleFolders = $derived.by(() => {
     const children = new Map<string, string[]>()
-    const ordered = [...folders].sort((a, b) => a.localeCompare(b, 'ru', { numeric: true }))
-    for (const path of ordered) {
+    for (const path of orderedFolders) {
       const parent = parentPath(path)
       const siblings = children.get(parent)
       if (siblings) siblings.push(path)
@@ -117,10 +133,137 @@
     noteFontSize = Math.min(32, Math.max(10, noteFontSize + (increase ? 2 : -2)))
   }
 
+  function toggleTheme() {
+    dark = !dark
+    try {
+      localStorage.setItem('my-simple-ai.theme', dark ? 'dark' : 'light')
+    } catch {
+      // The current theme still applies when local storage is unavailable.
+    }
+  }
+
   function changeSection(next: Section) {
-    if (settingsBusy) return
+    if (settingsBusy || openingNote) return
     if (section === 'notes' && next !== 'notes') captureDraft()
     section = next
+  }
+
+  function loadPinnedNotes(root: string) {
+    libraryRoot = root
+    pinsStorageKey = 'my-simple-ai.pinned-notes:' + root
+    pinnedNotes = new Set()
+    folderOrder = []
+    try {
+      const paths: unknown = JSON.parse(localStorage.getItem(pinsStorageKey) ?? '[]')
+      if (Array.isArray(paths)) pinnedNotes = new Set(paths.filter((path) => typeof path === 'string'))
+    } catch {
+      // Pins can still be changed for the current session.
+    }
+    try {
+      const paths: unknown = JSON.parse(localStorage.getItem('my-simple-ai.folder-order:' + root) ?? '[]')
+      if (Array.isArray(paths)) folderOrder = paths.filter((path) => typeof path === 'string')
+    } catch {
+      // An unavailable saved order falls back to alphabetical sorting.
+    }
+  }
+
+  function setNotePinned(path: string, pinned: boolean) {
+    const next = new Set(pinnedNotes)
+    if (pinned) next.add(path)
+    else next.delete(path)
+    savePinnedNotes(next)
+  }
+
+  function savePinnedNotes(next: Set<string>) {
+    pinnedNotes = next
+    try {
+      if (pinsStorageKey) localStorage.setItem(pinsStorageKey, JSON.stringify([...next]))
+    } catch {
+      // Keep the current session's pins if storage is unavailable.
+    }
+  }
+
+  function startFolderDrag(event: PointerEvent, path: string) {
+    if (event.button !== 0 || navigating || updating) return
+    suppressFolderClick = false
+    folderPointer = { id: event.pointerId, path, x: event.clientX, y: event.clientY, button: event.currentTarget as HTMLElement }
+  }
+
+  function clearFolderDrag() {
+    draggedFolder = ''
+    folderDrop = undefined
+    folderPointer = undefined
+  }
+
+  function folderDropAt(x: number, y: number): FolderDrop | undefined {
+    const element = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-folder-drop]')
+    const target = element?.dataset.folderDrop
+    if (!element || target === undefined || target === draggedFolder || target.startsWith(draggedFolder + '/')) return
+    const row = element.getBoundingClientRect()
+    const relativeY = (y - row.top) / row.height
+    const position = !target ? 'inside' : relativeY < 0.26 ? 'before' : relativeY > 0.74 ? 'after' : 'inside'
+    return { target, position }
+  }
+
+  function moveFolderPointer(event: PointerEvent) {
+    if (!folderPointer || event.pointerId !== folderPointer.id) return
+    if (!draggedFolder) {
+      if (Math.hypot(event.clientX - folderPointer.x, event.clientY - folderPointer.y) < 5) return
+      draggedFolder = folderPointer.path
+      suppressFolderClick = true
+      folderPointer.button.setPointerCapture(event.pointerId)
+    }
+    dragPreview = {
+      x: Math.max(0, Math.min(event.clientX + 12, window.innerWidth - 232)),
+      y: Math.max(0, Math.min(event.clientY + 12, window.innerHeight - 38)),
+    }
+    folderDrop = folderDropAt(event.clientX, event.clientY)
+  }
+
+  async function finishFolderDrag(event: PointerEvent) {
+    if (folderPointer?.id !== event.pointerId) return
+    const source = draggedFolder
+    const drop = source ? folderDropAt(event.clientX, event.clientY) : undefined
+    clearFolderDrag()
+    if (!source || !drop || navigating || updating) return
+    const parent = drop.position === 'inside' ? drop.target : parentPath(drop.target)
+    openingNote = true
+    try {
+      const previousOrder = orderedFolders
+      let destination = source
+      if (parent !== parentPath(source)) {
+        if (!(await persist())) return
+        destination = await moveFolder(source, parent)
+      }
+      const relocate = (path: string) => relocatePath(path, source, destination)
+      const order = previousOrder.filter((path) => path !== source).map(relocate)
+      const targetIndex = order.indexOf(drop.target)
+      const insertAt = drop.position === 'inside' ? order.length : targetIndex + Number(drop.position === 'after')
+      order.splice(insertAt, 0, destination)
+      folderOrder = order
+      errorMessage = ''
+      if (destination !== source) {
+        folders = folders.map(relocate)
+        notes = notes.map((note) => ({ ...note, path: relocate(note.path) }))
+        activePath = relocate(activePath)
+        selectedFolder = relocate(selectedFolder)
+        expandedFolders = new Set([...expandedFolders].map(relocate))
+        if (pinnedNotes.size) savePinnedNotes(new Set([...pinnedNotes].map(relocate)))
+      }
+      if (parent) expandedFolders = new Set([...expandedFolders, parent])
+      if (libraryRoot) {
+        try {
+          localStorage.setItem('my-simple-ai.folder-order:' + libraryRoot, JSON.stringify(order))
+          if (destination !== source) remapCollectionNotes(libraryRoot, source, destination)
+        } catch {
+          errorMessage = 'Папка обновлена, но не удалось сохранить порядок или обновить ссылки в коллекциях.'
+        }
+      }
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : String(error)
+    } finally {
+      openingNote = false
+    }
   }
 
   async function requestExit() {
@@ -136,6 +279,7 @@
     if (navigating) throw new Error('Дождитесь окончания работы с заметкой.')
     if (!(await persist())) throw new Error('Сохраните открытую заметку перед сменой папки.')
     await setNotesRoot(path)
+    loadPinnedNotes(path)
     activePath = ''
     savedMarkdown = ''
     updateDraft('')
@@ -226,6 +370,7 @@
     try {
       if (pendingSave) await pendingSave
       await deleteNote(path)
+      if (pinnedNotes.has(path)) setNotePinned(path, false)
       if (activePath === path) {
         activePath = ''
         savedMarkdown = ''
@@ -363,6 +508,11 @@
   }
 
   onMount(() => {
+    try {
+      dark = localStorage.getItem('my-simple-ai.theme') !== 'light'
+    } catch {
+      // Use the default theme when local storage is unavailable.
+    }
     let disposed = false
     let updateTimer: ReturnType<typeof setInterval> | undefined
     let closing = false
@@ -385,8 +535,9 @@
       : undefined
     void (async () => {
       try {
-        const library = await listLibrary()
+        const [library, root] = await Promise.all([listLibrary(), getNotesRoot().catch(() => '')])
         if (disposed) return
+        if (root) loadPinnedNotes(root)
         folders = library.folders
         notes = library.notes
         if (notes[0]) await openNote(notes[0].path)
@@ -406,8 +557,7 @@
       if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return
       if (event.key.toLowerCase() === 's' || event.code === 'KeyS') {
         event.preventDefault()
-        if (section === 'settings') document.querySelector<HTMLFormElement>('#app-settings-form')?.requestSubmit()
-        else if (!updating) void persistLatest()
+        if (section === 'notes' && !updating) void persistLatest()
         return
       }
       if (section !== 'notes' || !activeNote || updating) return
@@ -427,6 +577,9 @@
   })
 </script>
 
+<svelte:window onpointermove={moveFolderPointer} onpointerup={finishFolderDrag}
+  onpointercancel={clearFolderDrag} onblur={clearFolderDrag} />
+
 <svelte:head><title>My Simple AI</title></svelte:head>
 
 <div class:light={!dark} class="app-frame">
@@ -435,7 +588,10 @@
       <button class:active={section === 'notes'} class="rail-button" title="Заметки"
         aria-current={section === 'notes' ? 'true' : undefined}
         onclick={() => changeSection('notes')}><Icon name="note" size={17} /></button>
-      <button class="rail-button" title="Сменить тему" onclick={() => dark = !dark}><Icon name={dark ? 'sun' : 'moon'} size={17} /></button>
+      <button class:active={section === 'collections'} class="rail-button" title="Коллекции"
+        aria-current={section === 'collections' ? 'true' : undefined}
+        onclick={() => changeSection('collections')}><Icon name="table" size={17} /></button>
+      <button class="rail-button" title="Сменить тему" onclick={toggleTheme}><Icon name={dark ? 'sun' : 'moon'} size={17} /></button>
       <button class:active={section === 'settings'} class="rail-button" title="Настройки"
         aria-current={section === 'settings' ? 'true' : undefined}
         onclick={() => changeSection('settings')}><Icon name="settings" size={17} /></button>
@@ -447,7 +603,7 @@
   <main class="workspace">
     <header class="topbar">
       <div class="title-block">
-        <h1>{section === 'settings' ? 'Настройки' : 'Заметки'}</h1>
+        <h1>{section === 'settings' ? 'Настройки' : section === 'collections' ? 'Коллекции' : 'Заметки'}</h1>
         {#if section === 'settings' && canUpdate}<p aria-live="polite">{updateMessage}</p>{/if}
       </div>
       <div class="top-actions">
@@ -466,19 +622,16 @@
             </button>
           {/if}
         {/if}
-        {#if section === 'settings'}
-          <button class="button primary" type="submit" form="app-settings-form" disabled={!settingsChanged || settingsBusy || updating}>
-            <Icon name="save" size={16} />Сохранить
-          </button>
-        {:else if section === 'notes' && activeNote}
+        {#if section === 'notes' && activeNote}
           <div class:dirty class="save-state"><i></i>{saving ? 'Сохранение…' : dirty ? 'Не сохранено' : 'Сохранено'}</div>
-          <button class="button primary" disabled={!dirty || saving || updating || deletingNote} onclick={persist}><Icon name="save" size={18} />Сохранить</button>
         {/if}
       </div>
     </header>
 
     {#if section === 'settings'}
-      <NotesSettings onSave={updateNotesFolder} disabled={updating} bind:busy={settingsBusy} bind:changed={settingsChanged} />
+      <NotesSettings onChange={updateNotesFolder} {dark} onToggleTheme={toggleTheme} disabled={updating} bind:busy={settingsBusy} />
+    {:else if section === 'collections'}
+      <Collections {notes} onOpenNote={(path) => { changeSection('notes'); void openNote(path) }} />
     {:else}
       <div class="notes-layout" style:--note-folder-width={`${noteFolderWidth}px`} style:--note-list-width={`${noteListWidth}px`} inert={updating}>
         <section class="folder-panel" aria-label="Папки">
@@ -487,7 +640,10 @@
             <button class="accent-button" title="Новая папка" disabled={navigating} aria-expanded={creating === 'folder'} onclick={() => creating = creating === 'folder' ? null : 'folder'}><Icon name="folder-plus" size={18} /></button>
           </div>
           <div class="folder-list">
-            <button class="folder-root" class:active={!selectedFolder} aria-current={!selectedFolder ? 'true' : undefined} disabled={navigating} onclick={() => selectFolder('')}>
+            <button class="folder-root" class:active={!selectedFolder} class:drop-inside={folderDrop?.target === ''}
+              title="Все заметки. Перетащите сюда папку, чтобы переместить её в корень."
+              aria-current={!selectedFolder ? 'true' : undefined} disabled={navigating} onclick={() => selectFolder('')}
+              data-folder-drop="">
               <Icon name="note" size={17} /><span>Все заметки</span>
             </button>
             {#if creating === 'folder'}
@@ -500,7 +656,11 @@
             {/if}
             {#each visibleFolders as { path, depth, hasChildren } (path)}
               {@const title = path.split('/').at(-1)}
-              <div class="folder-row" class:active={selectedFolder === path} style:--depth={depth}>
+              <div class="folder-row" class:active={selectedFolder === path} class:dragging-folder={path === draggedFolder}
+                class:drop-before={folderDrop?.target === path && folderDrop.position === 'before'}
+                class:drop-inside={folderDrop?.target === path && folderDrop.position === 'inside'}
+                class:drop-after={folderDrop?.target === path && folderDrop.position === 'after'}
+                style:--depth={depth} data-folder-drop={path}>
                 {#if hasChildren}
                   <button class="folder-toggle" aria-expanded={expandedFolders.has(path)} title={expandedFolders.has(path) ? `Свернуть ${title}` : `Развернуть ${title}`} onclick={() => toggleFolder(path)}>
                     <Icon name="chevron" size={13} />
@@ -508,7 +668,9 @@
                 {:else}
                   <span class="folder-toggle-spacer"></span>
                 {/if}
-                <button class="folder-select" title={path} aria-current={selectedFolder === path ? 'true' : undefined} disabled={navigating} onclick={() => selectFolder(path)}>
+                <button class="folder-select" title={path} aria-current={selectedFolder === path ? 'true' : undefined}
+                  disabled={navigating} onpointerdown={(event) => startFolderDrag(event, path)}
+                  onclick={(event) => { if (!suppressFolderClick || event.detail === 0) void selectFolder(path) }}>
                   <Icon name="folder" size={15} /><span>{title}</span>
                 </button>
               </div>
@@ -541,12 +703,16 @@
               </form>
             {/if}
             {#each filteredNotes as note (note.path)}
-              <div class="note-row list-item-with-action" class:active={note.path === activePath}>
+              {@const pinned = pinnedNotes.has(note.path)}
+              <div class="note-row list-item-with-action note-row-with-pin" class:active={note.path === activePath}>
                 <button type="button" class="note-card" title={note.title} aria-current={note.path === activePath ? 'true' : undefined} disabled={navigating} onclick={() => openNote(note.path)}>
                   {note.title}
                 </button>
                 <button type="button" class="list-delete" title="Удалить заметку" aria-label={`Удалить заметку «${note.title}»`}
                   disabled={navigating} onclick={() => askToDeleteNote(note)}><Icon name="trash" size={14} /></button>
+                <button type="button" class="list-pin" class:pinned title={pinned ? 'Открепить заметку' : 'Закрепить заметку'}
+                  aria-label={`Закрепление заметки «${note.title}»`} aria-pressed={pinned}
+                  onclick={() => setNotePinned(note.path, !pinned)}><Icon name="star" size={14} /></button>
               </div>
             {:else}
               {#if !loading && creating !== 'note'}
@@ -573,4 +739,10 @@
       </div>
     {/if}
   </main>
+  {#if draggedFolder}
+    <div class="folder-drag-preview" aria-hidden="true" style:left={dragPreview.x + 'px'} style:top={dragPreview.y + 'px'}>
+      <Icon name="folder" size={17} />
+      <span>{draggedFolder.split('/').at(-1)}</span>
+    </div>
+  {/if}
 </div>

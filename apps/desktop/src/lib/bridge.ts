@@ -97,6 +97,28 @@ export async function createFolder(title: string, folder: string): Promise<strin
   return path
 }
 
+export function relocatePath(path: string, source: string, destination: string): string {
+  return path === source || path.startsWith(source + '/') ? destination + path.slice(source.length) : path
+}
+
+export async function moveFolder(path: string, parent: string): Promise<string> {
+  if (isTauri()) return invoke<string>('move_folder', { path, parent })
+  if (!demoFolders.includes(path) || (parent && !demoFolders.includes(parent))) throw new Error('Папка недоступна')
+  if (parent === path || parent.startsWith(path + '/')) throw new Error('Нельзя перенести папку внутрь самой себя')
+  const name = path.split('/').at(-1)!
+  const destination = parent ? `${parent}/${name}` : name
+  if (destination === path) return path
+  if (demoFolders.includes(destination) || Object.hasOwn(demoNotes, destination)) throw new Error('Папка с таким именем уже существует')
+  for (const [index, folder] of demoFolders.entries()) demoFolders[index] = relocatePath(folder, path, destination)
+  for (const [note, content] of Object.entries(demoNotes)) {
+    const relocated = relocatePath(note, path, destination)
+    if (relocated === note) continue
+    demoNotes[relocated] = content
+    delete demoNotes[note]
+  }
+  return destination
+}
+
 export async function createNote(title: string, folder: string): Promise<NoteSummary> {
   if (isTauri()) return invoke<NoteSummary>('create_note', { title, folder })
   if (/[\\/:*?"<>|]/.test(title) || title.endsWith('.')) throw new Error('Введите допустимое имя заметки')

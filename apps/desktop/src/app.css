@@ -35,6 +35,10 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
   background: var(--bg);
   color: var(--text);
 }
+.app-frame.with-browser {
+  grid-template-columns: 40px minmax(0, 1fr) 1px var(--browser-width, 40%);
+}
+.app-frame.browser-only { grid-template-columns: 40px minmax(0, 1fr); }
 .app-frame.light {
   color-scheme: light;
   --bg: #f3f4f5;
@@ -95,6 +99,9 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 .rail-button:disabled { cursor: default; opacity: .48; }
 
 .workspace { min-width: 0; min-height: 0; display: grid; grid-template-rows: 34px minmax(0, 1fr); }
+.workspace[hidden] { display: none; }
+.settings-panel { min-height: 0; display: flex; flex-direction: column; }
+.settings-nav { display: flex; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
 .topbar { min-width: 0; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 10px; border-bottom: 1px solid var(--border); }
 .title-block { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; }
 .title-block h1 { flex-shrink: 0; margin: 0; font-size: 13px; font-weight: 600; }
@@ -129,6 +136,7 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 .save-state.dirty i { background: #d9a14f; }
 
 .notes-layout { min-width: 0; min-height: 0; display: grid; grid-template-columns: var(--note-folder-width, 176px) var(--note-list-width, 200px) minmax(0, 1fr); }
+.with-browser .notes-layout { grid-template-columns: min(var(--note-folder-width, 176px), 30%) min(var(--note-list-width, 200px), 33%) minmax(0, 1fr); }
 .folder-panel, .library-panel, .document-panel { min-width: 0; min-height: 0; }
 .folder-panel, .library-panel { position: relative; display: grid; background: var(--surface); border-right: 1px solid var(--border); }
 .folder-panel { grid-template-rows: 32px minmax(0, 1fr); }
@@ -173,6 +181,7 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 .note-list { grid-row: 3; }
 .new-note-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px; align-items: center; padding: 4px 6px; }
 .folder-form { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+.new-note-form .folder-submit { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; }
 .search .field-frame, .new-note-form .field-frame { --field-height: 30px; font-size: 12px; }
 .list-empty { margin: 6px 9px; color: var(--muted); font-size: 12px; line-height: 1.4; }
 .note-card { display: block; width: 100%; min-height: 24px; text-align: left; border: 0; background: transparent; padding: 4px 8px; cursor: pointer; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

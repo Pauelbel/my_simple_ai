@@ -8,6 +8,7 @@ use tauri::{Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use walkdir::WalkDir;
 
+mod chat;
 mod updates;
 
 struct AppState {
@@ -443,17 +444,25 @@ fn save_note(path: String, content: String, state: State<'_, AppState>) -> Resul
     Ok(())
 }
 
+#[cfg(windows)]
+mod browser;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
+            #[cfg(windows)]
+            let window = app.get_window("main");
+            #[cfg(not(windows))]
+            let window = app.get_webview_window("main");
+            if let Some(window) = window {
                 let _ = window.show();
                 let _ = window.set_focus();
             }
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_log::Builder::new().build())
+        .manage(chat::ModelClient::new().expect("failed to initialize model HTTP client"))
         .manage(updates::PendingUpdate::default())
         .setup(|app| {
             if app.config().plugins.0.contains_key("updater") {
@@ -497,6 +506,21 @@ pub fn run() {
                 updates::check_update,
                 updates::download_update,
                 updates::install_update,
+                chat::model_list,
+                chat::model_chat,
+                chat::model_context,
+                #[cfg(windows)]
+                browser::browser_layout,
+                #[cfg(windows)]
+                browser::browser_close_tab,
+                #[cfg(windows)]
+                browser::browser_resize_mouse,
+                #[cfg(windows)]
+                browser::browser_action,
+                #[cfg(windows)]
+                browser::page::browser_snapshot,
+                #[cfg(windows)]
+                browser::page::browser_step,
             ];
             handle(invoke)
         })

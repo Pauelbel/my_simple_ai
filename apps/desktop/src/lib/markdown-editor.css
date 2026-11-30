@@ -254,18 +254,24 @@
 .editor-shell .milkdown .milkdown-code-block .cm-editor {
   color: var(--code-text);
   background: transparent;
-  font-size: calc(var(--note-font-size, 16px) * .8125);
+  font-size: max(12px, calc(var(--note-font-size, 16px) * .875));
 }
 
 .editor-shell .milkdown .milkdown-code-block .cm-scroller {
   max-height: min(460px, 62vh);
   font-family: var(--crepe-font-code);
-  line-height: 1.65;
+  line-height: 1.6;
   scrollbar-color: var(--code-border) transparent;
 }
 
-.editor-shell .milkdown .milkdown-code-block .cm-content { padding-block: 10px; caret-color: var(--code-text); }
-.editor-shell .milkdown .milkdown-code-block .cm-line { padding-inline: 10px 16px; }
+.editor-shell .milkdown .milkdown-code-block .cm-content {
+  padding-block: 12px;
+  caret-color: var(--code-text);
+  tab-size: 4;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.editor-shell .milkdown .milkdown-code-block .cm-line { padding-inline: 12px 18px; }
 .editor-shell .milkdown .milkdown-code-block .cm-gutters {
   color: var(--code-gutter);
   background: var(--code-surface);
@@ -277,14 +283,22 @@
 .editor-shell .milkdown .milkdown-code-block .cm-selectionBackground { background: var(--code-selection); }
 .editor-shell .milkdown .milkdown-code-block .cm-cursor { border-left-color: var(--code-text); }
 .editor-shell .milkdown .ProseMirror .milkdown-code-block-placeholder {
-  padding: 10px 14px;
-  overflow: hidden;
+  padding: 12px 16px;
+  overflow: auto;
   color: var(--code-text);
   background: transparent;
+  font: max(12px, calc(var(--note-font-size, 16px) * .875)) / 1.6 var(--crepe-font-code);
+  white-space: pre;
+  tab-size: 4;
 }
 .editor-shell .milkdown .ProseMirror .milkdown-code-block-placeholder code {
   color: inherit;
   font-size: inherit;
+}
+
+.editor-shell .milkdown .ProseMirror > .note-block-to-remove {
+  outline: 2px solid var(--note-link);
+  outline-offset: 2px;
 }
 
 .editor-shell .milkdown .milkdown-top-bar {

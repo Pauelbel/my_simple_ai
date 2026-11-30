@@ -2323,8 +2323,10 @@ dependencies = [
 
 [[package]]
 name = "my-simple-ai"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",
@@ -2334,7 +2336,11 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tempfile",
+ "tokio",
  "walkdir",
+ "webview2-com",
+ "windows-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

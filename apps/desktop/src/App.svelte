@@ -1,11 +1,16 @@
 <script lang="ts">
+  import { invoke } from '@tauri-apps/api/core'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { onMount, tick } from 'svelte'
   import NotesSettings from './lib/NotesSettings.svelte'
+  import ModelSettings from './lib/ModelSettings.svelte'
+  import { readModelConfig, selectModel, writeModelConfig } from './lib/model-config'
   import Collections from './lib/Collections.svelte'
   import Icon from './lib/Icon.svelte'
   import FieldFrame from './lib/FieldFrame.svelte'
   import DeleteDialog from './lib/DeleteDialog.svelte'
+  import BrowserPanel from './lib/BrowserPanel.svelte'
+  import Chat from './lib/Chat.svelte'
   import PanelDivider from './lib/PanelDivider.svelte'
   import MarkdownEditor from './lib/MarkdownEditor.svelte'
   import { remapCollectionNotes } from './lib/collections-storage'
@@ -14,11 +19,24 @@
     moveFolder, relocatePath, updatesEnabled, type NoteSummary,
   } from './lib/bridge'
 
-  type Section = 'notes' | 'collections' | 'settings'
+  type Section = 'notes' | 'collections' | 'chat' | 'settings'
+  const sectionTitles: Record<Section, string> = {
+    notes: 'Заметки', collections: 'Коллекции', chat: 'Чат', settings: 'Настройки',
+  }
   type FolderDrop = { target: string; position: 'before' | 'inside' | 'after' }
 
   let section: Section = $state('notes')
   let settingsBusy = $state(false)
+  let settingsTab = $state<'general' | 'models'>('general')
+  let modelConfig = $state(readModelConfig())
+  let modelSessionKeys = $state<Record<string, string>>({})
+  let modelSelection = $derived(selectModel(modelConfig, modelSessionKeys))
+  $effect(() => writeModelConfig(modelConfig))
+
+  function openModelSettings() {
+    settingsTab = 'models'
+    changeSection('settings')
+  }
   let noteFolderWidth = $state(176)
   let noteListWidth = $state(200)
   let dark = $state(true)
@@ -67,6 +85,40 @@
   let updateMessage = $state('')
 
   const desktop = '__TAURI_INTERNALS__' in window
+  const browserAvailable = desktop && /Windows/i.test(navigator.userAgent)
+  let browserOpen = $state(false)
+  let browserPageUrl = $state('')
+  let browserTabId = $state('')
+  let workspaceCollapsed = $state(false)
+  let browserOnly = $derived(browserOpen && workspaceCollapsed)
+
+  function closeBrowser() {
+    browserOpen = false
+    workspaceCollapsed = false
+  }
+
+  function toggleBrowser() {
+    if (browserOpen) closeBrowser()
+    else browserOpen = true
+  }
+
+  function toggleSection(next: Section) {
+    if (settingsBusy || openingNote || updating) return
+    if (browserOpen && section === next && !workspaceCollapsed) {
+      workspaceCollapsed = true
+      return
+    }
+    changeSection(next)
+  }
+  let viewportWidth = $state(window.innerWidth)
+  let preferredBrowserWidth = $state(Math.round(window.innerWidth * .4))
+  const browserMinWidth = 320
+  let browserMaxWidth = $derived(Math.max(browserMinWidth, Math.min(1100, viewportWidth - 368)))
+  let browserWidth = $derived(Math.min(browserMaxWidth, Math.max(browserMinWidth, preferredBrowserWidth)))
+  async function readBrowserResizeMouse() {
+    const point = await invoke<{ x: number; down: boolean }>('browser_resize_mouse')
+    return { x: point.x / window.devicePixelRatio, down: point.down }
+  }
 
   let folderNotes = $derived(selectedFolder ? notes.filter((note) => parentPath(note.path) === selectedFolder) : notes)
   let searchTerm = $derived(query.trim().toLocaleLowerCase('ru'))
@@ -146,6 +198,7 @@
     if (settingsBusy || openingNote) return
     if (section === 'notes' && next !== 'notes') captureDraft()
     section = next
+    workspaceCollapsed = false
   }
 
   function loadPinnedNotes(root: string) {
@@ -577,33 +630,42 @@
   })
 </script>
 
-<svelte:window onpointermove={moveFolderPointer} onpointerup={finishFolderDrag}
+<svelte:window bind:innerWidth={viewportWidth} onpointermove={moveFolderPointer} onpointerup={finishFolderDrag}
   onpointercancel={clearFolderDrag} onblur={clearFolderDrag} />
 
 <svelte:head><title>My Simple AI</title></svelte:head>
 
-<div class:light={!dark} class="app-frame">
+<div class:light={!dark} class:with-browser={browserOpen} class:browser-only={browserOnly} class="app-frame" style:--browser-width={`${browserWidth}px`}>
   <aside class="rail" aria-label="Основное меню" inert={updating}>
     <nav class="nav-stack">
-      <button class:active={section === 'notes'} class="rail-button" title="Заметки"
-        aria-current={section === 'notes' ? 'true' : undefined}
-        onclick={() => changeSection('notes')}><Icon name="note" size={17} /></button>
-      <button class:active={section === 'collections'} class="rail-button" title="Коллекции"
-        aria-current={section === 'collections' ? 'true' : undefined}
-        onclick={() => changeSection('collections')}><Icon name="table" size={17} /></button>
+      <button class:active={!browserOnly && section === 'notes'} class="rail-button" title="Заметки"
+        aria-current={!browserOnly && section === 'notes' ? 'true' : undefined}
+        onclick={() => toggleSection('notes')}><Icon name="note" size={17} /></button>
+      <button class:active={!browserOnly && section === 'collections'} class="rail-button" title="Коллекции"
+        aria-current={!browserOnly && section === 'collections' ? 'true' : undefined}
+        onclick={() => toggleSection('collections')}><Icon name="table" size={17} /></button>
+      {#if desktop}
+        <button class:active={!browserOnly && section === 'chat'} class="rail-button" title="Чат" aria-label="Чат"
+          aria-current={!browserOnly && section === 'chat' ? 'true' : undefined}
+          onclick={() => toggleSection('chat')}><Icon name="chat" size={17} /></button>
+      {/if}
+      {#if browserAvailable}
+        <button class:active={browserOpen} class="rail-button" title="Браузер" aria-label="Браузер"
+          aria-expanded={browserOpen} onclick={toggleBrowser}><Icon name="globe" size={17} /></button>
+      {/if}
       <button class="rail-button" title="Сменить тему" onclick={toggleTheme}><Icon name={dark ? 'sun' : 'moon'} size={17} /></button>
-      <button class:active={section === 'settings'} class="rail-button" title="Настройки"
-        aria-current={section === 'settings' ? 'true' : undefined}
-        onclick={() => changeSection('settings')}><Icon name="settings" size={17} /></button>
+      <button class:active={!browserOnly && section === 'settings'} class="rail-button" title="Настройки"
+        aria-current={!browserOnly && section === 'settings' ? 'true' : undefined}
+        onclick={() => toggleSection('settings')}><Icon name="settings" size={17} /></button>
       <button class="rail-button danger" title="Выйти" disabled={!desktop || settingsBusy || openingNote || createBusy || deletingNote}
         onclick={requestExit}><Icon name="exit" size={17} /></button>
     </nav>
   </aside>
 
-  <main class="workspace">
+  <main class="workspace" hidden={browserOnly}>
     <header class="topbar">
       <div class="title-block">
-        <h1>{section === 'settings' ? 'Настройки' : section === 'collections' ? 'Коллекции' : 'Заметки'}</h1>
+        <h1>{sectionTitles[section]}</h1>
         {#if section === 'settings' && canUpdate}<p aria-live="polite">{updateMessage}</p>{/if}
       </div>
       <div class="top-actions">
@@ -629,15 +691,29 @@
     </header>
 
     {#if section === 'settings'}
-      <NotesSettings onChange={updateNotesFolder} {dark} onToggleTheme={toggleTheme} disabled={updating} bind:busy={settingsBusy} />
+      <div class="settings-panel">
+        {#if desktop}
+          <nav class="settings-nav" aria-label="Разделы настроек">
+            <button class="button" class:primary={settingsTab === 'general'} aria-pressed={settingsTab === 'general'}
+              disabled={settingsBusy || updating} onclick={() => settingsTab = 'general'}>Общие</button>
+            <button class="button" class:primary={settingsTab === 'models'} aria-pressed={settingsTab === 'models'}
+              disabled={settingsBusy || updating} onclick={() => settingsTab = 'models'}>Модели</button>
+          </nav>
+        {/if}
+        {#if desktop && settingsTab === 'models'}
+          <ModelSettings bind:config={modelConfig} bind:sessionKeys={modelSessionKeys} disabled={updating} />
+        {:else}
+          <NotesSettings onChange={updateNotesFolder} {dark} onToggleTheme={toggleTheme} disabled={updating} bind:busy={settingsBusy} />
+        {/if}
+      </div>
     {:else if section === 'collections'}
       <Collections {notes} onOpenNote={(path) => { changeSection('notes'); void openNote(path) }} />
-    {:else}
+    {:else if section === 'notes'}
       <div class="notes-layout" style:--note-folder-width={`${noteFolderWidth}px`} style:--note-list-width={`${noteListWidth}px`} inert={updating}>
         <section class="folder-panel" aria-label="Папки">
           <div class="panel-heading">
             <strong>Папки</strong>
-            <button class="accent-button" title="Новая папка" disabled={navigating} aria-expanded={creating === 'folder'} onclick={() => creating = creating === 'folder' ? null : 'folder'}><Icon name="folder-plus" size={18} /></button>
+            <button class="accent-button" title="Новая папка" aria-label="Новая папка" disabled={navigating} aria-expanded={creating === 'folder'} onclick={() => creating = creating === 'folder' ? null : 'folder'}><Icon name="folder-plus" size={18} /></button>
           </div>
           <div class="folder-list">
             <button class="folder-root" class:active={!selectedFolder} class:drop-inside={folderDrop?.target === ''}
@@ -647,11 +723,12 @@
               <Icon name="note" size={17} /><span>Все заметки</span>
             </button>
             {#if creating === 'folder'}
-              <form class="new-note-form folder-form" onsubmit={addFolder}>
+              <form class="new-note-form" onsubmit={addFolder}>
                 <FieldFrame>
-                  <input aria-label="Имя папки" placeholder="Имя папки" maxlength="80" bind:value={folderTitle} required />
+                  <input aria-label="Имя папки" title="Введите имя папки" placeholder="Имя папки" maxlength="80" bind:value={folderTitle} required />
                 </FieldFrame>
-                <button class="button primary" disabled={navigating || !folderTitle.trim()}>Создать</button>
+                <button type="submit" class="button primary folder-submit" title="Создать папку" aria-label="Создать папку"
+                  disabled={navigating || !folderTitle.trim()}><Icon name="check" size={16} /></button>
               </form>
             {/if}
             {#each visibleFolders as { path, depth, hasChildren } (path)}
@@ -662,7 +739,8 @@
                 class:drop-after={folderDrop?.target === path && folderDrop.position === 'after'}
                 style:--depth={depth} data-folder-drop={path}>
                 {#if hasChildren}
-                  <button class="folder-toggle" aria-expanded={expandedFolders.has(path)} title={expandedFolders.has(path) ? `Свернуть ${title}` : `Развернуть ${title}`} onclick={() => toggleFolder(path)}>
+                  {@const toggleLabel = expandedFolders.has(path) ? `Свернуть ${title}` : `Развернуть ${title}`}
+                  <button class="folder-toggle" aria-expanded={expandedFolders.has(path)} title={toggleLabel} aria-label={toggleLabel} onclick={() => toggleFolder(path)}>
                     <Icon name="chevron" size={13} />
                   </button>
                 {:else}
@@ -682,14 +760,16 @@
           <div class="panel-heading">
             <div><strong>Заметки</strong><span>{folderNotes.length}</span></div>
             <div>
-              <button class="accent-button" title="Поиск заметок" aria-expanded={searchOpen} bind:this={searchButton} onclick={toggleSearch}><Icon name="search" size={15} /></button>
-              <button class="accent-button" title="Новая заметка" disabled={navigating} aria-expanded={creating === 'note'} onclick={() => creating = creating === 'note' ? null : 'note'}><Icon name="plus" size={16} /></button>
+              <button class="accent-button" title={searchOpen ? 'Закрыть поиск заметок' : 'Поиск заметок'}
+                aria-label={searchOpen ? 'Закрыть поиск заметок' : 'Поиск заметок'} aria-expanded={searchOpen}
+                bind:this={searchButton} onclick={toggleSearch}><Icon name="search" size={15} /></button>
+              <button class="accent-button" title="Новая заметка" aria-label="Новая заметка" disabled={navigating} aria-expanded={creating === 'note'} onclick={() => creating = creating === 'note' ? null : 'note'}><Icon name="plus" size={16} /></button>
             </div>
           </div>
           {#if searchOpen}
             <div class="search">
               <FieldFrame>
-                <input bind:this={searchInput} bind:value={query} aria-label="Поиск заметок" placeholder="Поиск заметок" onkeydown={(event) => { if (event.key === 'Escape') void toggleSearch() }} />
+                <input bind:this={searchInput} bind:value={query} aria-label="Поиск заметок" title="Поиск заметок" placeholder="Поиск заметок" onkeydown={(event) => { if (event.key === 'Escape') void toggleSearch() }} />
               </FieldFrame>
             </div>
           {/if}
@@ -697,7 +777,7 @@
             {#if creating === 'note'}
               <form class="new-note-form" onsubmit={addNote}>
                 <FieldFrame>
-                  <input aria-label="Имя заметки" placeholder="Имя заметки" maxlength="80" bind:value={noteTitle} required />
+                  <input aria-label="Имя заметки" title="Введите имя заметки" placeholder="Имя заметки" maxlength="80" bind:value={noteTitle} required />
                 </FieldFrame>
                 <button class="button primary" disabled={navigating || !noteTitle.trim()}>Создать</button>
               </form>
@@ -711,7 +791,7 @@
                 <button type="button" class="list-delete" title="Удалить заметку" aria-label={`Удалить заметку «${note.title}»`}
                   disabled={navigating} onclick={() => askToDeleteNote(note)}><Icon name="trash" size={14} /></button>
                 <button type="button" class="list-pin" class:pinned title={pinned ? 'Открепить заметку' : 'Закрепить заметку'}
-                  aria-label={`Закрепление заметки «${note.title}»`} aria-pressed={pinned}
+                  aria-label={`${pinned ? 'Открепить' : 'Закрепить'} заметку «${note.title}»`} aria-pressed={pinned}
                   onclick={() => setNotePinned(note.path, !pinned)}><Icon name="star" size={14} /></button>
               </div>
             {:else}
@@ -738,7 +818,18 @@
         </section>
       </div>
     {/if}
+    {#if desktop}<Chat active={!browserOnly && section === 'chat'} browserOpen={browserOpen && !updating}
+      browserPageOpen={Boolean(browserPageUrl)} {browserTabId} selection={modelSelection}
+      onModelSettings={openModelSettings} />{/if}
   </main>
+  {#if browserOpen && !browserOnly}
+    <PanelDivider column growLeft label="Ширина панели браузера" storageKey="my-simple-ai-browser-width"
+      minWidth={browserMinWidth} maxWidth={browserMaxWidth} readMouse={readBrowserResizeMouse}
+      bind:width={() => browserWidth, (value) => preferredBrowserWidth = value} />
+  {/if}
+  {#if browserAvailable}
+    <BrowserPanel open={browserOpen} suspended={updating} onClose={closeBrowser} bind:currentUrl={browserPageUrl} bind:activeTab={browserTabId} />
+  {/if}
   {#if draggedFolder}
     <div class="folder-drag-preview" aria-hidden="true" style:left={dragPreview.x + 'px'} style:top={dragPreview.y + 'px'}>
       <Icon name="folder" size={17} />

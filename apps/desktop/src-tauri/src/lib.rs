@@ -9,6 +9,7 @@ use tauri_plugin_dialog::DialogExt;
 use walkdir::WalkDir;
 
 mod chat;
+mod chat_images;
 #[cfg(windows)]
 mod model_key;
 mod updates;
@@ -136,9 +137,17 @@ fn save_app_data(
     app: tauri::AppHandle,
     kind: AppDataKind,
     data: serde_json::Value,
+    discard_image_ids: Option<Vec<String>>,
 ) -> Result<(), String> {
+    let chat = matches!(kind, AppDataKind::ChatHistory);
     let file = kind.path(&app).map_err(|error| error.to_string())?;
-    write_app_json(&file, &data).map_err(|error| error.to_string())
+    write_app_json(&file, &data).map_err(|error| error.to_string())?;
+    if chat {
+        if let Some(ids) = discard_image_ids.filter(|ids| !ids.is_empty()) {
+            chat_images::discard_unused(&chat_images::directory(&app)?, &data, ids);
+        }
+    }
+    Ok(())
 }
 
 fn stored_notes_root(file: &Path) -> Option<PathBuf> {
@@ -554,6 +563,7 @@ pub fn run() {
                 updates::download_update,
                 updates::install_update,
                 chat::model_list,
+                chat_images::store_chat_image,
                 chat::model_chat,
                 chat::stop_model_chat,
                 chat::model_context,

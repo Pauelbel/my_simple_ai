@@ -1,5 +1,7 @@
-export type ChatMessage = { role: 'user' | 'assistant'; content: string; local?: true; modelScope?: string; interrupted?: true }
-export type Conversation = { id: string; messages: ChatMessage[]; draft: string; pageTopic: boolean }
+import { restoreImages, type ChatImage } from './chat-images'
+
+export type ChatMessage = { role: 'user' | 'assistant'; content: string; local?: true; modelScope?: string; interrupted?: true; images?: ChatImage[] }
+export type Conversation = { id: string; messages: ChatMessage[]; draft: string; pageTopic: boolean; draftImages?: ChatImage[] }
 export type ChatGroup = { selectedId: string; chats: Conversation[] }
 const storageKey = 'my-simple-ai-conversations-v1'
 
@@ -30,9 +32,11 @@ export function parseChatHistory(data: unknown): ChatGroup | undefined {
       if (!Array.isArray(group?.chats)) return []
       const chats = group.chats.filter(chat => chat && typeof chat.id === 'string'
         && typeof chat.draft === 'string' && Array.isArray(chat.messages)).map(chat => ({
-        id: chat.id, draft: chat.draft, pageTopic: chat.pageTopic === true,
-        messages: chat.messages.filter(isMessage).map(message =>
-          key === 'all' || message.local ? message : { ...message, modelScope: key }),
+        id: chat.id, draft: chat.draft, draftImages: restoreImages(chat.draftImages), pageTopic: chat.pageTopic === true,
+        messages: chat.messages.filter(isMessage).map(message => ({
+          ...message, images: message.role === 'user' ? restoreImages(message.images) : undefined,
+          modelScope: key === 'all' || message.local ? message.modelScope : key,
+        })),
       }))
       const selectedId = chats.find(chat => chat.id === group.selectedId)?.id ?? chats[0]?.id ?? ''
       return [{ key, selectedId, chats }]
@@ -54,7 +58,11 @@ export function saveChatHistory(history: ChatGroup | undefined): boolean {
     localStorage.setItem(storageKey, JSON.stringify({ all: history }))
     return true
   } catch {
-    return false
+    // Keep names and original-file references even if thumbnails exceed the WebView quota.
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({ all: history }, (key, value) => key === 'preview' ? undefined : value))
+      return true
+    } catch { return false }
   }
 }
 
@@ -70,6 +78,7 @@ export function asksAboutPage(prompt: string, previousTurnUsedPage: boolean): bo
 }
 
 export function conversationTitle(chat: Conversation, index: number): string {
-  const first = chat.messages.find(message => message.role === 'user')?.content ?? chat.draft
+  const message = chat.messages.find(message => message.role === 'user')
+  const first = message ? message.content || message.images?.[0]?.name || '' : chat.draft || chat.draftImages?.[0]?.name || ''
   return first.replace(/\s+/gu, ' ').trim().slice(0, 54) || `Чат ${index + 1}`
 }

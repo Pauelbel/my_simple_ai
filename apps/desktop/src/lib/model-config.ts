@@ -7,7 +7,7 @@ export const providers = {
 } satisfies Record<Provider, { label: string; defaultUrl: string }>
 
 export type ModelConnection = { provider: Provider; server: string; apiKey?: string; profileId?: string; protectedKey?: string }
-export type ModelProfile = { id: string; provider: Provider; server: string; model: string; needsKey: boolean; protectedKey?: string }
+export type ModelProfile = { id: string; provider: Provider; server: string; model: string; models?: string[]; needsKey: boolean; protectedKey?: string }
 export type ModelConfig = { profiles: ModelProfile[]; selectedId: string }
 export type ModelSelection = { id: string; connection: ModelConnection; model: string }
 
@@ -42,15 +42,16 @@ export function parseModelConfig(data: unknown): ModelConfig | undefined {
   const profiles = stored.profiles.filter(profile =>
     profile && typeof profile.id === 'string' && isProvider(profile.provider)
     && typeof profile.server === 'string' && typeof profile.model === 'string'
-    && typeof profile.needsKey === 'boolean').map(({ id, provider, server, model, needsKey, protectedKey }) =>
-      ({ id, provider, server, model, needsKey, protectedKey: typeof protectedKey === 'string' ? protectedKey : undefined }))
+    && typeof profile.needsKey === 'boolean').map(({ id, provider, server, model, models, needsKey, protectedKey }) =>
+      ({ id, provider, server, model, models: Array.isArray(models) ? models.filter(name => typeof name === 'string' && name.trim()) : undefined,
+        needsKey, protectedKey: typeof protectedKey === 'string' ? protectedKey : undefined }))
   return { profiles, selectedId: stored.selectedId }
 }
 
 export function writeModelConfig(config: ModelConfig) {
   try {
     // The WebView fallback only keeps public connection settings.
-    const profiles = config.profiles.map(({ id, provider, server, model, needsKey }) => ({ id, provider, server, model, needsKey }))
+    const profiles = config.profiles.map(({ id, provider, server, model, models, needsKey }) => ({ id, provider, server, model, models, needsKey }))
     localStorage.setItem(configKey, JSON.stringify({ profiles, selectedId: config.selectedId }))
   } catch {
     // The profiles remain available for this session.

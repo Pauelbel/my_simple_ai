@@ -4,17 +4,21 @@
   import { isBrowserRequest, parseBrowserSteps, type BrowserStep } from './browser-intent'
   import DeleteDialog from './DeleteDialog.svelte'
   import ChatMarkdown from './ChatMarkdown.svelte'
+  import ChatTools from './ChatTools.svelte'
+  import { attachImage, maxImages, type ChatImage } from './chat-images'
   import Icon from './Icon.svelte'
   import UserMessage from './UserMessage.svelte'
   import { asksAboutPage, conversationTitle, loadChatHistory, newConversation, parseChatHistory, saveChatHistory, type ChatMessage as Message } from './chat-history'
-  import { providers, type ModelSelection } from './model-config'
+  import type { ModelConfig, ModelSelection } from './model-config'
 
-  let { active, browserOpen, browserPageOpen, browserTabId, selection, onModelSettings, onOpenLink }: {
+  let { active, browserOpen, browserPageOpen, browserTabId, selection, config, onSaveConfig, onModelSettings, onOpenLink }: {
     active: boolean
     browserOpen: boolean
     browserPageOpen: boolean
     browserTabId: string
     selection: ModelSelection | null
+    config: ModelConfig
+    onSaveConfig: (next: ModelConfig) => Promise<void>
     onModelSettings: () => void
     onOpenLink?: (url: string) => boolean
   } = $props()
@@ -33,10 +37,20 @@
   let historyDiskFailed = $state(false)
   let scope = $derived(selection
     ? JSON.stringify([selection.id, selection.connection.provider, selection.connection.server, selection.model]) : 'browser')
+  function scopeParts(encoded?: string): string[] {
+    try { const value = JSON.parse(encoded ?? 'null'); return Array.isArray(value) && value.length === 4 ? value : [] } catch { return [] }
+  }
+  function forConnection(message: Message, target: ModelSelection | null) {
+    if (!target || message.interrupted || message.local) return false
+    const [id, provider, server] = scopeParts(message.modelScope)
+    return id === target.id && provider === target.connection.provider && server === target.connection.server
+  }
+  let liveModels = $state<string[] | null>(null)
+  let modelChanging = $state(false)
   let conversation = $derived(group?.chats.find(chat => chat.id === group?.selectedId))
   type LiveRequest = {
     token: string; question: Message; stage: string; text: string
-    started: number; updated: number; modelStarted: boolean
+    started: number; updated: number; modelStarted: boolean; expanded: boolean
   }
   type ModelProgress = { kind: 'waiting' | 'receiving' | 'activity' } | { kind: 'delta'; text: string }
   let pending = $state<Record<string, LiveRequest>>({})
@@ -61,12 +75,17 @@
   let deleteDialog = $state<ReturnType<typeof DeleteDialog>>()
   let deleteTarget: string | undefined
   let transcript = $state<HTMLDivElement>()
+  let livePreview = $state<HTMLDivElement>()
   let composer = $state<HTMLTextAreaElement>()
-  let canSend = $derived(draft.trim() && !sending && (isBrowserRequest(draft.trim()) || selection !== null))
+  let adding = $state<Record<string, boolean>>({})
+  const discarded = new Set<string>()
+  let draftImages = $derived(conversation?.draftImages ?? [])
+  let localIntent = $derived(!draftImages.length && isBrowserRequest(draft.trim()))
+  let canSend = $derived((draft.trim() || draftImages.length) && !sending && !modelChanging && conversation && !adding[conversation.id] && (localIntent || selection !== null))
 
   let estimated = $derived(
-    messages.reduce((total, message) => total + (message.modelScope === scope && !message.interrupted ? estimateTokens(message.content) : 0), 0)
-    + (!sending && draft.trim() && !isBrowserRequest(draft.trim()) ? estimateTokens(draft.trim()) : 0)
+    messages.reduce((total, message) => total + (forConnection(message, selection) ? estimateTokens(message.content) : 0), 0)
+    + (!sending && draft.trim() && !localIntent ? estimateTokens(draft.trim()) : 0)
   )
 
   $effect(() => {
@@ -89,9 +108,11 @@
     if (!historyReady || !group) return
     saveFailed = !saveChatHistory(group)
     if (historyDiskWritable) {
-      void invoke('save_app_data', { kind: 'chatHistory', data: { all: $state.snapshot(group) } })
+      const discardImageIds = [...discarded]
+      discarded.clear()
+      void invoke('save_app_data', { kind: 'chatHistory', data: { all: $state.snapshot(group) }, discardImageIds })
         .then(() => { historyDiskFailed = false })
-        .catch(() => { historyDiskFailed = true })
+        .catch(() => { for (const id of discardImageIds) discarded.add(id); historyDiskFailed = true })
     }
   })
 
@@ -110,6 +131,7 @@
   $effect(() => {
     const current = selection
     const currentScope = scope
+    liveModels = null
     if (!active || !current) {
       availability = 'missing'
       statusDetail = ''
@@ -135,6 +157,7 @@
     try {
       const names = await invoke<string[]>('model_list', { connection: current.connection })
       if (generation === checkGeneration) {
+        liveModels = names
         availability = names.includes(current.model) ? 'available' : 'unlisted'
         statusDetail = current.model
       }
@@ -151,6 +174,47 @@
   function retryStatus() {
     if (selection) void checkModel(selection, true)
     else onModelSettings()
+  }
+
+  async function addFiles(files: File[]) {
+    const chat = conversation
+    if (!chat || !files.length || pending[chat.id] || adding[chat.id]) return
+    if (files.length + (chat.draftImages?.length ?? 0) > maxImages) {
+      errors[chat.id] = 'К сообщению можно добавить до четырёх изображений.'
+      return
+    }
+    adding[chat.id] = true
+    delete errors[chat.id]
+    try {
+      for (const file of files) {
+        const image = await attachImage(file)
+        if (!group?.chats.some(item => item.id === chat.id)) {
+          discarded.add(image.id)
+          if (group) group = { ...group }
+          break
+        }
+        chat.draftImages = [...(chat.draftImages ?? []), image]
+      }
+    } catch (error) {
+      if (group?.chats.some(item => item.id === chat.id)) errors[chat.id] = error instanceof Error ? error.message : String(error)
+    } finally {
+      delete adding[chat.id]
+      if (active && conversation?.id === chat.id) composer?.focus()
+    }
+  }
+
+  function pasteImages(event: ClipboardEvent) {
+    const files = Array.from(event.clipboardData?.files ?? [])
+    if (!files.length) return
+    event.preventDefault()
+    void addFiles(files)
+  }
+
+  function removeImage(id: string) {
+    if (!conversation || sending) return
+    delete errors[conversation.id]
+    discarded.add(id)
+    conversation.draftImages = draftImages.filter(image => image.id !== id)
   }
 
   async function refreshCapacity(current: ModelSelection, thread: string) {
@@ -222,6 +286,14 @@
     if (transcript) transcript.scrollTop = transcript.scrollHeight
   }
 
+  async function togglePreview(live: LiveRequest) {
+    live.expanded = !live.expanded
+    if (live.expanded) {
+      await tick()
+      if (response?.token === live.token && livePreview) livePreview.scrollTop = livePreview.scrollHeight
+    }
+  }
+
   function cancelNative(token: string) {
     return invoke('stop_model_chat', { requestId: token })
   }
@@ -259,7 +331,7 @@
     if (!canSend || !chat) return
     const currentScope = scope
     const id = chat.id
-    const local = isBrowserRequest(intent)
+    const local = localIntent
     const tab = browserTabId
     const epoch = browserEpoch
     const hasPage = browserOpen && browserPageOpen && Boolean(tab)
@@ -276,11 +348,11 @@
     const currentSelection = selection
     if (!local && !currentSelection) return
     const question: Message = local ? { role: 'user', content, local: true }
-      : { role: 'user', content, modelScope: currentScope }
+      : { role: 'user', content, modelScope: currentScope, images: [...draftImages] }
     const request = [...chat.messages, question]
     const token = crypto.randomUUID()
     const started = Date.now()
-    pending[id] = { token, question, text: '', stage: readPage ? 'Читаю страницу' : 'Отправляю запрос', started, updated: started, modelStarted: false }
+    pending[id] = { token, question, text: '', stage: readPage ? 'Читаю страницу' : 'Отправляю запрос', started, updated: started, modelStarted: false, expanded: false }
     const current = () => pending[id]?.token === token
     delete errors[id]
     void scrollToEnd()
@@ -295,7 +367,9 @@
         const page = readPage ? await invoke<PageSnapshot>('browser_snapshot', { tabId: tab }) : undefined
         if (!current()) return
         usedPage = Boolean(page)
-        const context = request.filter(message => message.modelScope === currentScope && !message.interrupted)
+        const context = request.filter(message => forConnection(message, currentSelection)).map(message => ({
+          role: message.role, content: message.content, images: message.images?.map(image => image.id),
+        }))
         const progress = new Channel<ModelProgress>()
         progress.onmessage = (event) => {
           if (!current()) {
@@ -308,10 +382,11 @@
           else if (event.kind === 'receiving') live.stage = 'Сервер ответил, жду текст'
           else if (event.kind === 'activity' && !live.text) live.stage = 'Получаю данные от модели, жду текст'
           else if (event.kind === 'delta') {
-            const follow = active && conversation?.id === id && transcript && transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 64
-            live.stage = 'Получаю ответ'
+            const preview = active && conversation?.id === id && live.expanded ? livePreview : undefined
+            const follow = preview && preview.scrollHeight - preview.scrollTop - preview.clientHeight < 32
+            live.stage = 'Модель генерирует ответ'
             live.text += event.text
-            if (follow) void scrollToEnd()
+            if (follow) void tick().then(() => { if (livePreview === preview) preview.scrollTop = preview.scrollHeight })
           }
         }
         pending[id].modelStarted = true
@@ -325,6 +400,7 @@
       if (!current()) return
       chat.messages = [...request, local ? result.message : { ...result.message, modelScope: currentScope }]
       chat.draft = ''
+      chat.draftImages = []
       chat.pageTopic = local ? hasPage && browserTabId === tab && browserEpoch === epoch : usedPage
       if (!local) {
         usageByThread[id] = result.usage
@@ -372,6 +448,7 @@
     const selectedId = current.selectedId === id ? chats[index]?.id ?? chats[index - 1]?.id ?? '' : current.selectedId
     const next = { selectedId, chats }
     if (!saveChatHistory(next) && !historyDiskWritable) throw new Error('Не удалось сохранить список бесед.')
+    for (const image of [...(current.chats[index].draftImages ?? []), ...current.chats[index].messages.flatMap(message => message.images ?? [])]) discarded.add(image.id)
     group = next
     if (pending[id]?.modelStarted) void cancelNative(pending[id].token).catch(() => {})
     delete pending[id]
@@ -382,12 +459,27 @@
   }
 </script>
 
+{#snippet attachments(images: ChatImage[], editable: boolean)}
+  <div class="attachments" aria-label={editable ? 'Прикреплённые изображения' : 'Изображения в сообщении'}>
+    {#each images as image (image.id)}
+      <div class="attachment" title={image.name}>
+        {#if image.preview}<img src={image.preview} alt={image.name} />{/if}
+        <span>{image.name}</span>
+        {#if editable}<button type="button" title="Убрать изображение" aria-label={'Убрать ' + image.name}
+          onclick={() => removeImage(image.id)}>×</button>{/if}
+      </div>
+    {/each}
+  </div>
+{/snippet}
+
 <section class="chat" aria-label="Чат с моделью" hidden={!active}>
   <aside class="folder-panel" aria-label="Список чатов">
     <div class="panel-heading">
       <strong>Чаты</strong>
       <button class="accent-button" title="Новый чат" aria-label="Новый чат" disabled={!historyReady} onclick={newChat}><Icon name="plus" size={18} /></button>
     </div>
+    <ChatTools {config} {selection} {liveModels} bind:changing={modelChanging} onSave={onSaveConfig}
+      onSettings={onModelSettings} onFiles={addFiles} canAttach={Boolean(conversation && !sending && !adding[conversation.id])} />
     <div class="folder-list">
       {#each group?.chats ?? [] as chat, index (chat.id)}
         {@const title = conversationTitle(chat, index)}
@@ -401,10 +493,6 @@
     </div>
   </aside>
   <div class="chat-content">
-  <div class="controls">
-    <span class="current-model">{selection ? selection.model : 'Выберите модель в настройках.'}</span>
-    <button class="button" onclick={onModelSettings}>Настройки моделей</button>
-  </div>
   {#if saveFailed || historyDiskFailed}<p class="status error" role="status">Не удалось записать или прочитать одно из хранилищ истории.</p>{/if}
   {#if historyReady && conversation}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can scroll the chat history.) -->
@@ -412,28 +500,52 @@
     {#key conversation.id}
     {#each messages as message, index (index)}
       <article class:user={message.role === 'user'}>
-        <strong class="message-author">{message.role === 'user' ? 'Вы' : message.local ? 'Браузер' : message.modelScope === scope && selection ? providers[selection.connection.provider].label : 'Модель'}</strong>
+        <strong class="message-author">{message.role === 'user' ? 'Вы' : message.local ? 'Браузер' : scopeParts(message.modelScope)[3] || 'Модель'}</strong>
         {#if message.role === 'user'}<UserMessage content={message.content} />
         {:else if message.local}<div class="browser-result">{message.content}</div>
         {:else}<ChatMarkdown content={message.content} {onOpenLink} />{/if}
+        {#if message.images?.length}{@render attachments(message.images, false)}{/if}
         {#if message.interrupted && message.role === 'assistant'}<small>Незавершённый ответ</small>{/if}
       </article>
     {/each}
     {/key}
-    {#if response?.text}<article class="live-text">{response.text}</article>{/if}
+    {#if response?.question.local && response.text}<article class="live-text">{response.text}</article>{/if}
   </div>
   {#if response}
     <div class="request-progress">
-      <div><span role="status">{response.stage}</span> · {Math.max(0, Math.floor((now - response.started) / 1000))} с
+      <div>
+        {#if response.question.local}<span role="status">{response.stage}</span>
+        {:else}
+          <button type="button" class="progress-toggle" class:expanded={response.expanded}
+            aria-expanded={response.expanded} aria-controls={'preview-' + response.token}
+            title={response.expanded ? 'Свернуть ход ответа' : 'Развернуть ход ответа'}
+            onclick={() => response && togglePreview(response)}>
+            <Icon name="chevron" size={14} /><span role="status">{response.stage}</span>
+          </button>
+        {/if}
+        · {Math.max(0, Math.floor((now - response.started) / 1000))} с
+        {#if response.question.modelScope && response.question.modelScope !== scope} · {scopeParts(response.question.modelScope)[3]}{/if}
         {#if now - response.updated >= 15000}<div>Без новых данных {Math.floor((now - response.updated) / 1000)} с</div>{/if}
       </div>
       <button type="button" class="button" onclick={() => stop(conversation!.id)}>Остановить</button>
     </div>
+    {#if !response.question.local}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can scroll the streamed answer.) -->
+      <div id={'preview-' + response.token} class="live-preview" role="region" aria-label="Промежуточный ответ"
+        tabindex="0" hidden={!response.expanded} bind:this={livePreview}>
+        {#if response.expanded}{response.text || 'Текст ответа ещё не поступил.'}{/if}
+      </div>
+    {/if}
   {/if}
   {#if sendError}<p class="status error" role="status">{sendError}</p>{/if}
+  {#if !sending && draftImages.length}{@render attachments(draftImages, true)}{/if}
+  {#if draftImages.length && !selection && !sending}
+    <p class="status" role="status">{config.profiles.length ? 'Выберите модель слева, чтобы отправить изображение.' : 'Добавьте подключение в настройках моделей, чтобы отправить изображение.'}</p>
+  {/if}
+  {#if adding[conversation.id]}<p role="status" class="status">Прикрепляю изображения…</p>{/if}
   <form class="composer" onsubmit={send}>
-    <textarea aria-label="Сообщение" aria-describedby="composer-keys" placeholder={browserOpen ? 'Что на странице?' : 'Введите сообщение'}
-      rows="1" bind:this={composer}
+    <textarea aria-label="Сообщение" aria-describedby="composer-keys" placeholder={draftImages.length ? 'Подпись к изображению (необязательно)' : browserPageOpen ? 'Что на странице?' : 'Введите сообщение'}
+      rows="1" bind:this={composer} onpaste={pasteImages}
       value={sending ? '' : draft} disabled={sending}
       oninput={(event) => { if (conversation) conversation.draft = event.currentTarget.value }}
       onkeydown={(event) => {
@@ -452,7 +564,7 @@
       </button>
       {#if selection}
         <span class:over-limit={capacity !== null && estimated >= capacity}
-          title="Оценка истории и черновика. Снимок веб-страницы и шаблон модели в оценку не входят.">
+          title="Оценка текста истории и черновика. Изображения, снимок веб-страницы и шаблон модели в оценку не входят.">
           Контекст ≈ {tokenFormat.format(estimated)}
           {#if capacity !== null}/ {tokenFormat.format(capacity)} ток.
           {:else}ток. · лимит неизвестен{/if}
@@ -477,21 +589,32 @@
 
 <style>
   .chat { min-width: 0; min-height: 0; display: grid; grid-template-columns: clamp(112px, 25%, 176px) minmax(0, 1fr); }
-  .chat-content { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .chat-content {
+    --message-gutter: max(12px, calc((100% - 38rem) / 2));
+    min-width: 0; min-height: 0; display: flex; flex-direction: column;
+  }
 
   .chat[hidden] { display: none; }
-  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; border-bottom: 1px solid var(--border); }
-  .current-model { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-  .request-progress { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; padding: 5px 9px; color: var(--muted); font-size: 12px; }
+  .folder-panel { grid-template-rows: 32px auto minmax(0, 1fr); }
+  .attachments { display: flex; flex-wrap: wrap; gap: 5px; padding: 5px 8px; }
+  .attachment { position: relative; display: grid; width: min(88px, 100%); align-content: start; padding: 3px; border: 1px solid var(--border); background: var(--raised); border-radius: 5px; }
+  .attachment img { width: 100%; height: 48px; object-fit: contain; }
+  .attachment span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+  .attachment button { position: absolute; right: 1px; top: 1px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--text); cursor: pointer; }
+  .request-progress { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; padding: 5px var(--message-gutter); color: var(--muted); font-size: 12px; }
+  .progress-toggle { display: inline-flex; gap: 4px; align-items: center; vertical-align: middle; padding: 3px 4px; border: 0; border-radius: 4px; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+  .progress-toggle:hover { background: var(--hover); }
+  .progress-toggle.expanded :global(svg) { transform: rotate(90deg); }
+  .live-preview { min-height: 0; max-height: min(24vh, 14rem); margin: 0 var(--message-gutter) 5px; padding: 7px 10px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-left: 2px solid var(--border); color: var(--text); background: var(--surface); font-size: 13px; }
   .live-text { white-space: pre-wrap; overflow-wrap: anywhere; }
   article small { color: var(--muted); }
   textarea { min-width: 0; border: 1px solid var(--field-border); border-radius: 5px; background: var(--raised); color: var(--text); font: inherit; }
-  .transcript { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; }
-  .folder-list, .transcript, textarea { scrollbar-width: none; }
-  .folder-list::-webkit-scrollbar, .transcript::-webkit-scrollbar, textarea::-webkit-scrollbar {
+  .transcript { flex: 1; min-height: 0; overflow-y: auto; padding: 12px var(--message-gutter); }
+  .folder-list, .transcript, .live-preview, textarea { scrollbar-width: none; }
+  .folder-list::-webkit-scrollbar, .transcript::-webkit-scrollbar, .live-preview::-webkit-scrollbar, textarea::-webkit-scrollbar {
     display: none; width: 0; height: 0;
   }
-  .transcript:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+  .transcript:focus-visible, .live-preview:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
   article { width: fit-content; max-width: min(90%, 75ch); margin-bottom: 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 14px; }
   article:has(:global(.message-markdown :is(h1, h2, h3, h4, h5, h6, blockquote, ul, ol, pre, table))) {
     width: min(90%, 72ch);

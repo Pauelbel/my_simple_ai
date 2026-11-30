@@ -139,7 +139,7 @@
 
   async function saveProfile() {
     if (!verification?.models.includes(model) || locked) return
-    const { connection } = verification
+    const { connection, models } = verification
     const id = profileId || crypto.randomUUID()
     busy = true
     try {
@@ -147,7 +147,7 @@
         ? await invoke<string>('protect_model_key', { connection: { ...connection, profileId: id } })
         : connection.protectedKey
       const profile: ModelProfile = {
-        id, provider: connection.provider, server: connection.server, model, needsKey: Boolean(protectedKey), protectedKey,
+        id, provider: connection.provider, server: connection.server, model, models, needsKey: Boolean(protectedKey), protectedKey,
       }
       await onSave({ profiles: [...config.profiles.filter(item => item.id !== id), profile], selectedId: id })
       profileId = id

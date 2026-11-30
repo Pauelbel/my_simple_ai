@@ -42,6 +42,11 @@
     modelStorageError = ''
   }
 
+  async function saveChatModel(next: ModelConfig) {
+    settingsBusy = true
+    try { await saveModelConfig(next) } finally { settingsBusy = false }
+  }
+
   onMount(() => {
     if (!desktop) { modelConfigReady = true; return }
     void invoke<unknown>('load_app_data', { kind: 'modelProfiles' }).then(async data => {
@@ -856,6 +861,7 @@
     {/if}
     {#if desktop}<Chat active={!browserOnly && section === 'chat'} browserOpen={browserOpen && !updating}
       browserPageOpen={Boolean(browserPageUrl)} {browserTabId} selection={modelSelection}
+      config={modelConfig} onSaveConfig={saveChatModel}
       onModelSettings={openModelSettings} onOpenLink={browserAvailable ? openChatLink : undefined} />{/if}
   </main>
   {#if browserOpen && !browserOnly}

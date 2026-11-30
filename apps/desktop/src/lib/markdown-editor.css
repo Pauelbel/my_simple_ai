@@ -22,7 +22,7 @@
 
 .editor-shell, .message-markdown {
   --crepe-font-code: "Cascadia Code", Consolas, "Liberation Mono", monospace;
-  --note-heading: #eee;
+  --note-heading: var(--text);
   --note-text: var(--text);
   --note-muted: var(--muted);
   --note-link: #8ebfe0;
@@ -50,23 +50,12 @@
 }
 
 .light :is(.editor-shell, .message-markdown) {
-  --note-heading: #17223c;
-  --note-text: #2d3850;
-  --note-muted: #54627a;
   --note-link: #2256ac;
   --note-link-hover: #143978;
-  --note-rule: #d6dfed;
-  --note-tint: #edf3fd;
-  --note-table-row: #f7f9fd;
   --note-inline-code: #8a3e1b;
-  --note-quote: #526ec0;
 
   --code-surface: #f2f6fc;
-  --code-header: #e6edf9;
   --code-border: #becce4;
-  --code-text: #233453;
-  --code-gutter: #586986;
-  --code-active: #e2ebf9;
   --code-selection: #c8daf8;
   --syntax-comment: #556783;
   --syntax-keyword: #6b359e;

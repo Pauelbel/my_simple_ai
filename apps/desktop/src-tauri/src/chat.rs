@@ -359,6 +359,48 @@ struct ChatRequest {
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     stream_options: Option<StreamOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    options: Option<OllamaChatOptions>,
+}
+
+impl ChatRequest {
+    fn new(
+        model: String,
+        messages: Vec<Value>,
+        provider: Provider,
+        temperature: Option<f64>,
+    ) -> Self {
+        let temperature = temperature.filter(|value| (0.0..=2.0).contains(value));
+        let (temperature, options, stream_options) = match provider {
+            Provider::Ollama => (
+                None,
+                temperature.map(|temperature| OllamaChatOptions { temperature }),
+                None,
+            ),
+            Provider::LlamaCpp | Provider::OpenAi => (
+                temperature,
+                None,
+                Some(StreamOptions {
+                    include_usage: true,
+                }),
+            ),
+        };
+        Self {
+            model,
+            messages,
+            stream: true,
+            stream_options,
+            temperature,
+            options,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct OllamaChatOptions {
+    temperature: f64,
 }
 
 #[derive(Serialize)]
@@ -431,6 +473,7 @@ pub async fn model_chat(
     model: String,
     messages: Vec<InputMessage>,
     page: Option<PageContext>,
+    temperature: Option<f64>,
     request_id: String,
     progress: Channel<Progress>,
 ) -> Result<ModelReply, String> {
@@ -446,7 +489,17 @@ pub async fn model_chat(
         progress
             .send(Progress::Waiting)
             .map_err(|_| "Окно чата закрыто.")?;
-        generate(&app, &client, connection, model, messages, page, &progress).await
+        generate(
+            &app,
+            &client,
+            connection,
+            model,
+            messages,
+            page,
+            temperature,
+            &progress,
+        )
+        .await
     };
     let result = Abortable::new(task, registration).await;
     client
@@ -464,6 +517,7 @@ async fn generate(
     model: String,
     mut messages: Vec<InputMessage>,
     page: Option<PageContext>,
+    temperature: Option<f64>,
     progress: &Channel<Progress>,
 ) -> Result<ModelReply, String> {
     if model.trim().is_empty()
@@ -488,16 +542,12 @@ async fn generate(
     }
     let with_images = messages.iter().any(|message| !message.images.is_empty());
     let image_error = "Сервер отклонил сообщение с изображением. Проверьте поддержку изображений у выбранной модели и размер вложений.";
-    let mut request = ChatRequest {
+    let mut request = ChatRequest::new(
         model,
-        messages: request_messages(messages, connection.provider, &chat_images::directory(app)?)?,
-        stream: true,
-        stream_options: (!matches!(connection.provider, Provider::Ollama)).then_some(
-            StreamOptions {
-                include_usage: true,
-            },
-        ),
-    };
+        request_messages(messages, connection.provider, &chat_images::directory(app)?)?,
+        connection.provider,
+        temperature,
+    );
     let url = endpoint(&connection.server, connection.provider, true)?;
     let post = |request: &ChatRequest| -> Result<_, String> {
         Ok(connection
@@ -507,9 +557,10 @@ async fn generate(
             .send())
     };
     let mut response = post(&request)?.await.map_err(request_error)?;
-    // A few compatible servers explicitly reject streaming. Retry only after
-    // a validation error naming that parameter, never after a generation/transport error.
-    while request.stream && matches!(response.status().as_u16(), 400 | 422) {
+    // Retry only after a validation error identifying a rejected parameter.
+    while (request.stream || request.temperature.is_some() || request.options.is_some())
+        && matches!(response.status().as_u16(), 400 | 422)
+    {
         let detail = response
             .json::<serde_json::Value>()
             .await
@@ -520,11 +571,26 @@ async fn generate(
                     .map(|detail| detail.to_string().to_lowercase())
             })
             .unwrap_or_default();
-        if request.stream_options.is_some()
+        let rejects_temperature = detail.contains("temperature")
+            && [
+                "unsupported",
+                "not support",
+                "not allowed",
+                "only the default",
+                "unrecognized",
+                "unknown",
+                "extra_forbidden",
+            ]
+            .iter()
+            .any(|reason| detail.contains(*reason));
+        if (request.temperature.is_some() || request.options.is_some()) && rejects_temperature {
+            request.temperature = None;
+            request.options = None;
+        } else if request.stream_options.is_some()
             && (detail.contains("stream_options") || detail.contains("include_usage"))
         {
             request.stream_options = None;
-        } else if detail.contains("stream") {
+        } else if request.stream && detail.contains("stream") {
             request.stream = false;
             request.stream_options = None;
         } else {
@@ -632,6 +698,34 @@ fn request_error(error: reqwest::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chat_temperature_uses_the_provider_request_format() {
+        use super::{ChatRequest, Provider};
+
+        for provider in [Provider::Ollama, Provider::LlamaCpp, Provider::OpenAi] {
+            let request = |temperature| {
+                serde_json::to_value(ChatRequest::new(
+                    "model".into(),
+                    Vec::new(),
+                    provider,
+                    temperature,
+                ))
+                .unwrap()
+            };
+            let body = request(Some(0.2));
+            if matches!(provider, Provider::Ollama) {
+                assert_eq!(body["options"]["temperature"], 0.2);
+                assert!(body.get("temperature").is_none());
+            } else {
+                assert_eq!(body["temperature"], 0.2);
+                assert!(body.get("options").is_none());
+            }
+            let body = request(None);
+            assert!(body.get("temperature").is_none());
+            assert!(body.get("options").is_none());
+        }
+    }
+
     #[test]
     fn server_address_preserves_port_and_proxy_prefix() {
         for (server, expected) in [

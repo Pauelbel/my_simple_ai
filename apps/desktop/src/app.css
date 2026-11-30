@@ -1,7 +1,9 @@
 :root {
   font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
-  color: #dedede;
-  background: #191a1b;
+  color: var(--text);
+  background: var(--bg);
+  --workspace-header-height: 34px;
+  --popover-shadow: 0 3px 12px rgb(0 0 0 / 22%);
   font-synthesis: none;
   --bg: #191a1b;
   --surface: #202122;
@@ -17,6 +19,9 @@
   --primary: #285b7b;
   --primary-hover: #326c90;
   --danger: #ef9294;
+  --success: #79d99b;
+  --warning: #efbd6b;
+  --on-primary: #fff;
 }
 
 * { box-sizing: border-box; }
@@ -53,6 +58,8 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
   --selected: #dce3e8;
   --accent: #376b91;
   --danger: #a63238;
+  --success: #226b38;
+  --warning: #805409;
 }
 
 .field-frame {
@@ -95,10 +102,10 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 .rail-button { width: 32px; height: 32px; border-radius: 4px; }
 .rail-button:hover, .accent-button:hover { background: var(--hover); color: var(--text); }
 .rail-button.active, .accent-button[aria-expanded="true"] { color: var(--text); background: var(--selected); }
-.rail-button.danger:hover:not(:disabled) { color: var(--danger); }
+.rail-button.danger:not(:disabled):is(:hover, :focus-visible) { color: var(--danger); }
 .rail-button:disabled { cursor: default; opacity: .48; }
 
-.workspace { min-width: 0; min-height: 0; display: grid; grid-template-rows: 34px minmax(0, 1fr); }
+.workspace { min-width: 0; min-height: 0; display: grid; grid-template-rows: var(--workspace-header-height) minmax(0, 1fr); }
 .workspace[hidden] { display: none; }
 .settings-panel { min-height: 0; display: flex; flex-direction: column; }
 .settings-nav { display: flex; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
@@ -109,8 +116,8 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 .top-actions { display: flex; align-items: center; gap: 4px; }
 .accent-button { width: 24px; height: 24px; border-radius: 4px; }
 .button { min-height: 24px; padding: 0 7px; border-radius: 4px; border: 1px solid var(--border); display: flex; align-items: center; gap: 5px; background: var(--raised); cursor: pointer; font-size: 12px; white-space: nowrap; }
-.button:hover { background: var(--selected); }
-.button.primary { color: #fff; background: var(--primary); border-color: transparent; }
+.button:not(:disabled):hover { background: var(--selected); }
+.button.primary { color: var(--on-primary); background: var(--primary); border-color: transparent; }
 .button.primary:not(:disabled):hover { background: var(--primary-hover); }
 .button:disabled, .accent-button:disabled { opacity: .48; cursor: default; }
 .button:disabled { background: var(--raised); color: var(--muted); }
@@ -122,8 +129,7 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 }
 .note-row-with-pin .list-delete { margin-inline-end: 0; }
 .list-pin:hover, .list-pin:focus-visible { background: var(--hover); color: var(--text); }
-.list-pin.pinned { color: #b57712; }
-.light .list-pin.pinned { color: #986209; }
+.list-pin.pinned { color: var(--warning); }
 .list-pin.pinned svg { fill: currentColor; }
 .list-delete:hover:not(:disabled), .list-delete:focus-visible { background: var(--hover); color: var(--danger); }
 .list-delete:disabled { opacity: .45; cursor: default; }
@@ -133,12 +139,13 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 .accent-button:disabled:hover { background: transparent; }
 .save-state { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; margin-right: 4px; }
 .save-state i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
-.save-state.dirty i { background: #d9a14f; }
+.save-state.dirty i { background: var(--warning); }
 
 .notes-layout { min-width: 0; min-height: 0; display: grid; grid-template-columns: var(--note-folder-width, 176px) var(--note-list-width, 200px) minmax(0, 1fr); }
 .with-browser .notes-layout { grid-template-columns: min(var(--note-folder-width, 176px), 30%) min(var(--note-list-width, 200px), 33%) minmax(0, 1fr); }
 .folder-panel, .library-panel, .document-panel { min-width: 0; min-height: 0; }
 .folder-panel, .library-panel { position: relative; display: grid; background: var(--surface); border-right: 1px solid var(--border); }
+.notes-layout > .library-panel { border-right: 0; }
 .folder-panel { grid-template-rows: 32px minmax(0, 1fr); }
 .library-panel { grid-template-rows: 32px auto minmax(0, 1fr); }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 0 4px 0 9px; border-bottom: 1px solid var(--border); }
@@ -161,7 +168,7 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 .folder-drag-preview {
   position: fixed; z-index: 10; pointer-events: none; display: flex; align-items: center; gap: 6px;
   max-width: 224px; min-height: 30px; padding: 0 9px; border: 1px solid var(--accent); border-radius: 6px;
-  background: var(--raised); color: var(--text); box-shadow: 0 3px 12px rgb(0 0 0 / 22%);
+  background: var(--raised); color: var(--text); box-shadow: var(--popover-shadow);
   font-size: 12px; font-weight: 600; animation: folder-pickup 120ms ease-out;
 }
 .folder-drag-preview svg { flex: none; color: var(--accent); }

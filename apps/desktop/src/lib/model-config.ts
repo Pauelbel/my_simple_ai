@@ -11,6 +11,13 @@ export type ModelProfile = { id: string; provider: Provider; server: string; mod
 export type ModelConfig = { profiles: ModelProfile[]; selectedId: string }
 export type ModelSelection = { id: string; connection: ModelConnection; model: string }
 
+export const chatTemperatures = [
+  { value: 0.2, label: 'Лёгкая' },
+  { value: 0.8, label: 'Средняя' },
+  { value: 1.2, label: 'Высокая' },
+] as const
+export type ChatTemperature = (typeof chatTemperatures)[number]['value']
+
 const configKey = 'my-simple-ai-model-profiles'
 
 function isProvider(value: unknown): value is Provider {

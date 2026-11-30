@@ -520,13 +520,13 @@
   }
   .item-menu {
     position: fixed; z-index: 5; width: 180px; padding: 4px; border-radius: 5px;
-    border: 1px solid var(--border); background: var(--raised); box-shadow: 0 4px 14px rgb(0 0 0 / 18%);
+    border: 1px solid var(--border); background: var(--raised); box-shadow: var(--popover-shadow);
   }
   .item-menu button {
     display: flex; align-items: center; gap: 7px; width: 100%; min-height: 28px; padding: 4px 7px;
-    color: var(--danger); background: transparent; border: 0; border-radius: 3px; cursor: pointer; font-size: 12px;
+    color: var(--text); background: transparent; border: 0; border-radius: 3px; cursor: pointer; font-size: 12px;
   }
-  .item-menu button:hover, .item-menu button:focus-visible { background: var(--hover); }
+  .item-menu button:is(:hover, :focus-visible) { background: var(--hover); color: var(--danger); }
   .column-editor { display: flex; min-height: 32px; align-items: center; padding-inline: 8px; }
   .column-editor input, .column-editor select {
     min-width: 0; background: transparent; border: 0; color: inherit; font: inherit;

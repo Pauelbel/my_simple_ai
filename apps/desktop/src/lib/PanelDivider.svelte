@@ -134,6 +134,12 @@
     width: 13px;
     justify-self: end;
   }
+  :global(.notes-layout) .resize-handle { outline: none; }
+  :global(.notes-layout) .resize-handle:not(:focus-visible)::after { content: none; }
+  :global(.notes-layout > .folder-panel) .resize-handle:focus-visible::after {
+    inset-inline-start: 7px;
+    width: 1px;
+  }
   .resize-handle.column::after {
     content: '';
     position: absolute;

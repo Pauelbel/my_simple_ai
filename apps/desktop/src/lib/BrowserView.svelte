@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte'
   import { invoke } from '@tauri-apps/api/core'
   import { onDestroy, onMount } from 'svelte'
 
@@ -21,6 +22,7 @@
   let canGoBack = $state(false)
   let canGoForward = $state(false)
   let ready = $state(false)
+  let firstNavigation = $state('')
   let busy = $state(false)
   let error = $state('')
   let editing = false
@@ -38,7 +40,9 @@
     }
     const rect = slot?.getBoundingClientRect()
     const scale = window.devicePixelRatio
-    const bounds = open && rect?.width && rect.height && !suspended && !document.querySelector('dialog[open]')
+    // A blank tab uses the themed surface in the app. Keep an existing child
+    // hidden so its native history remains available for Forward.
+    const bounds = (currentUrl || firstNavigation) && open && rect?.width && rect.height && !suspended && !document.querySelector('dialog[open]')
       ? {
           x: Math.round(rect.left * scale),
           y: Math.round(rect.top * scale),
@@ -53,9 +57,18 @@
     if (!open) generation += 1
     try {
       if (bounds && !ready && currentUrl) restoreUntil = Date.now() + 1800
-      await invoke('browser_layout', { tabId, bounds, initialUrl: currentUrl || undefined })
-      if (bounds && !disposed) ready = true
+      if (bounds || ready) await invoke('browser_layout', { tabId, bounds, initialUrl: currentUrl || undefined })
+      if (bounds && !disposed) {
+        ready = true
+        if (firstNavigation && open && !suspended) {
+          const url = firstNavigation
+          firstNavigation = ''
+          await run({ kind: 'navigate', url })
+        }
+      }
     } catch (cause) {
+      firstNavigation = ''
+      layoutKey = 'closed'
       if (open) error = String(cause)
     } finally {
       layoutRunning = false
@@ -108,7 +121,9 @@
       const url = status.url === 'about:blank' ? '' : status.url
       if (!url && Date.now() < restoreUntil) return
       if (url !== currentUrl && !editing) address = url
+      const visibilityChanged = Boolean(url) !== Boolean(currentUrl)
       currentUrl = url
+      if (visibilityChanged) void syncLayout()
       canGoBack = status.canGoBack
       canGoForward = status.canGoForward
     } catch (cause) {
@@ -122,12 +137,16 @@
   function navigate(event: SubmitEvent) {
     event.preventDefault()
     const input = address.trim()
-    if (!input) return
+    if (!input || busy || firstNavigation || suspended) return
     try {
       const hasScheme = /^[a-z][a-z\d+.-]*:/i.test(input) && !/^[^:/]+:\d+(?:[/?#]|$)/.test(input)
       const url = new URL(hasScheme ? input : `https://${input}`)
       editing = false
-      void run({ kind: 'navigate', url: url.href })
+      if (ready) void run({ kind: 'navigate', url: url.href })
+      else {
+        firstNavigation = url.href
+        void syncLayout()
+      }
     } catch {
       error = 'Некорректный адрес'
     }
@@ -166,22 +185,22 @@
 {#if open}
   <aside class="browser" aria-label="Браузер" inert={suspended}>
     <form onsubmit={navigate}>
-      <button type="button" disabled={!ready || busy || !canGoBack} onclick={() => run({ kind: 'back' })}
-        title="Назад" aria-label="Назад">←</button>
-      <button type="button" disabled={!ready || busy || !canGoForward} onclick={() => run({ kind: 'forward' })}
-        title="Вперёд" aria-label="Вперёд">→</button>
-      <button type="button" disabled={!ready || busy || !currentUrl} onclick={() => run({ kind: 'reload' })}
-        title="Обновить страницу" aria-label="Обновить страницу">↻</button>
+      <button class="accent-button" type="button" disabled={!ready || busy || !canGoBack} onclick={() => run({ kind: 'back' })}
+        title="Назад" aria-label="Назад"><Icon name="back" size={14} /></button>
+      <button class="accent-button" type="button" disabled={!ready || busy || !canGoForward} onclick={() => run({ kind: 'forward' })}
+        title="Вперёд" aria-label="Вперёд"><Icon name="forward" size={14} /></button>
+      <button class="accent-button" type="button" disabled={!ready || busy || !currentUrl} onclick={() => run({ kind: 'reload' })}
+        title="Обновить страницу" aria-label="Обновить страницу"><Icon name="reload" size={14} /></button>
       <input type="text" aria-label="Адрес страницы" placeholder="Введите адрес" bind:value={address}
         oninput={() => editing = true}
         onkeydown={(event) => {
           if (event.key !== 'Enter' || event.isComposing) return
           event.preventDefault()
-          if (ready && !busy && address.trim()) event.currentTarget.form?.requestSubmit()
+          if (!busy && !firstNavigation && address.trim()) event.currentTarget.form?.requestSubmit()
         }} autocomplete="off" spellcheck="false" />
-      <button type="submit" disabled={!ready || busy || !address.trim()}>Открыть</button>
+      <button type="submit" disabled={busy || Boolean(firstNavigation) || !address.trim()}>Открыть</button>
       <button type="button" disabled={!ready || busy || !currentUrl} onclick={() => run({ kind: 'devtools' })}>DevTools</button>
-      <button type="button" onclick={onClose} title="Закрыть браузер" aria-label="Закрыть браузер">×</button>
+      <button class="accent-button" type="button" onclick={onClose} title="Закрыть браузер" aria-label="Закрыть браузер"><Icon name="close" size={14} /></button>
     </form>
     {#if error}<p role="status">{error}</p>{/if}
     <div class="page" bind:this={slot}></div>
@@ -190,11 +209,13 @@
 
 <style>
   .browser { min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; }
-  form { display: flex; align-items: center; gap: 3px; min-height: 34px; padding: 3px 4px; border-bottom: 1px solid var(--border); }
-  button { flex: none; min-width: 22px; padding: 3px 4px; border: 0; border-radius: 4px; background: transparent; cursor: pointer; font-size: 12px; }
-  button:hover:enabled { background: var(--hover); }
-  button:disabled { opacity: .45; cursor: default; }
+  form { display: flex; align-items: center; gap: 3px; min-height: var(--workspace-header-height); padding: 3px 4px; border-bottom: 1px solid var(--border); }
+  .accent-button { flex: 0 0 22px; }
+  button:not(.accent-button) { flex: none; min-width: 22px; padding: 3px 4px; border: 0; border-radius: 4px; background: transparent; cursor: pointer; font-size: 12px; }
+  button:not(.accent-button):hover:enabled { background: var(--hover); }
+  button:not(.accent-button):disabled { opacity: .45; cursor: default; }
   input { flex: 1; min-width: 0; height: 25px; padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--raised); color: var(--text); font-size: 12px; }
+  input::placeholder { color: var(--muted); opacity: 1; }
   p { margin: 0; padding: 6px 8px; color: var(--danger); overflow-wrap: anywhere; font-size: 12px; }
   .page { flex: 1; min-height: 0; background: var(--surface-2); }
 </style>

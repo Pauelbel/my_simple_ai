@@ -61,6 +61,6 @@
   dialog::backdrop { background: rgb(0 0 0 / 45%); }
   h2 { margin: 0; font-size: 15px; }
   p { margin: 8px 0 12px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
-  .error, .delete { color: var(--danger); }
+  .error, .delete:not(:disabled):is(:hover, :focus-visible) { color: var(--danger); }
   form { display: flex; justify-content: flex-end; gap: 6px; }
 </style>

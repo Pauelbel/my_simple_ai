@@ -60,10 +60,6 @@
     }).finally(() => { modelConfigReady = true })
   })
 
-  function openModelSettings() {
-    settingsTab = 'models'
-    changeSection('settings')
-  }
   let noteFolderWidth = $state(176)
   let noteListWidth = $state(200)
   let dark = $state(true)
@@ -862,7 +858,7 @@
     {#if desktop}<Chat active={!browserOnly && section === 'chat'} browserOpen={browserOpen && !updating}
       browserPageOpen={Boolean(browserPageUrl)} {browserTabId} selection={modelSelection}
       config={modelConfig} onSaveConfig={saveChatModel}
-      onModelSettings={openModelSettings} onOpenLink={browserAvailable ? openChatLink : undefined} />{/if}
+      onOpenLink={browserAvailable ? openChatLink : undefined} />{/if}
   </main>
   {#if browserOpen && !browserOnly}
     <PanelDivider column growLeft label="Ширина панели браузера" storageKey="my-simple-ai-browser-width"

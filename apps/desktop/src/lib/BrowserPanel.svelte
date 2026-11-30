@@ -91,13 +91,13 @@
           <button type="button" class="tab-title" title={tab.url || title(tab)}
             aria-current={selected === tab.id ? 'true' : undefined} onclick={() => selected = tab.id}>{title(tab)}</button>
           <button type="button" class="tab-close" aria-label={`Закрыть вкладку «${title(tab)}»`}
-            title="Закрыть вкладку" onclick={() => closeTab(tab.id)}>×</button>
+            title="Закрыть вкладку" onclick={() => closeTab(tab.id)}><Icon name="close" size={12} /></button>
         </div>
       {/each}
     </div>
     <button type="button" class="accent-button" title={tabs.length >= maxTabs ? 'Достигнут лимит вкладок' : 'Новая вкладка'}
       aria-label="Новая вкладка" disabled={tabs.length >= maxTabs} onclick={() => addTab()}><Icon name="plus" size={16} /></button>
-    {#if !current}<button type="button" class="tab-close" aria-label="Закрыть браузер" onclick={onClose}>×</button>{/if}
+    {#if !current}<button type="button" class="accent-button" title="Закрыть браузер" aria-label="Закрыть браузер" onclick={onClose}><Icon name="close" size={12} /></button>{/if}
   </div>
   {#if saveFailed}<p role="status">Не удалось сохранить вкладки.</p>{/if}
   {#if !current}<p class="empty-tabs">Откройте вкладку кнопкой «+».</p>{/if}
@@ -109,13 +109,14 @@
 <style>
   .tabbed-browser { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
   .tabbed-browser[hidden] { display: none; }
-  .tab-strip { display: flex; align-items: center; gap: 3px; border-bottom: 1px solid var(--border); padding: 2px 4px; }
+  .tab-strip { flex: 0 0 var(--workspace-header-height); display: flex; align-items: center; gap: 3px; border-bottom: 1px solid var(--border); padding: 2px 4px; }
   .tab-list { min-width: 0; flex: 1; display: flex; align-items: center; gap: 2px; overflow: auto; scrollbar-width: none; }
   .tab { max-width: 160px; min-width: 54px; display: flex; flex: 0 0 auto; align-items: center; border-radius: 4px; }
   .tab.selected { background: var(--selected); }
   .tab-title, .tab-close { padding: 3px 5px; border: 0; border-radius: 4px; background: transparent; font-size: 12px; cursor: pointer; }
   .tab-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tab-close { flex: none; }
+  .tab-close { display: grid; place-items: center; flex: none; color: var(--muted); }
+  .tab-close:hover { color: var(--text); }
   .tab-title:hover, .tab-close:hover { background: var(--hover); }
   p { color: var(--muted); font-size: 12px; margin: 8px; }
 </style>

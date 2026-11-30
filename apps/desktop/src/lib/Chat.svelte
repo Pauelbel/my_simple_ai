@@ -5,13 +5,16 @@
   import DeleteDialog from './DeleteDialog.svelte'
   import ChatMarkdown from './ChatMarkdown.svelte'
   import ChatTools from './ChatTools.svelte'
+  import ContextIndicator from './ContextIndicator.svelte'
+  import PanelDivider from './PanelDivider.svelte'
+  import AttachmentMenu from './AttachmentMenu.svelte'
   import { attachImage, maxImages, type ChatImage } from './chat-images'
   import Icon from './Icon.svelte'
   import UserMessage from './UserMessage.svelte'
   import { asksAboutPage, conversationTitle, loadChatHistory, newConversation, parseChatHistory, saveChatHistory, type ChatMessage as Message } from './chat-history'
-  import type { ModelConfig, ModelSelection } from './model-config'
+  import type { ChatTemperature, ModelConfig, ModelSelection } from './model-config'
 
-  let { active, browserOpen, browserPageOpen, browserTabId, selection, config, onSaveConfig, onModelSettings, onOpenLink }: {
+  let { active, browserOpen, browserPageOpen, browserTabId, selection, config, onSaveConfig, onOpenLink }: {
     active: boolean
     browserOpen: boolean
     browserPageOpen: boolean
@@ -19,7 +22,6 @@
     selection: ModelSelection | null
     config: ModelConfig
     onSaveConfig: (next: ModelConfig) => Promise<void>
-    onModelSettings: () => void
     onOpenLink?: (url: string) => boolean
   } = $props()
   type PageSnapshot = { url: string; title: string; text: string; buttons: string[] }
@@ -27,7 +29,6 @@
   type TokenUsage = { input: number | null; output: number | null }
   type ModelReply = { message: Message; usage: TokenUsage | null }
 
-  const tokenFormat = new Intl.NumberFormat('ru-RU')
   const encoder = new TextEncoder()
   const estimateTokens = (text: string) => Math.ceil(encoder.encode(text).length / 4) + 4
 
@@ -47,6 +48,11 @@
   }
   let liveModels = $state<string[] | null>(null)
   let modelChanging = $state(false)
+  let temperature = $state<ChatTemperature>(0.8)
+  let chatWidth = $state(0)
+  let preferredListWidth = $state(176)
+  let maxListWidth = $derived(chatWidth ? Math.max(112, Math.min(340, chatWidth - 230)) : 340)
+  let listWidth = $derived(Math.min(preferredListWidth, maxListWidth))
   let conversation = $derived(group?.chats.find(chat => chat.id === group?.selectedId))
   type LiveRequest = {
     token: string; question: Message; stage: string; text: string
@@ -173,7 +179,6 @@
 
   function retryStatus() {
     if (selection) void checkModel(selection, true)
-    else onModelSettings()
   }
 
   async function addFiles(files: File[]) {
@@ -346,6 +351,7 @@
       return
     }
     const currentSelection = selection
+    const requestTemperature = temperature
     if (!local && !currentSelection) return
     const question: Message = local ? { role: 'user', content, local: true }
       : { role: 'user', content, modelScope: currentScope, images: [...draftImages] }
@@ -390,7 +396,7 @@
           }
         }
         pending[id].modelStarted = true
-        result = await invoke<ModelReply>('model_chat', { connection, model, messages: context, page, requestId: token, progress })
+        result = await invoke<ModelReply>('model_chat', { connection, model, messages: context, page, temperature: requestTemperature, requestId: token, progress })
         if (current() && capacityByThread[currentScope] == null && connection.provider === 'ollama') {
           void refreshCapacity(currentSelection, currentScope)
         }
@@ -466,20 +472,19 @@
         {#if image.preview}<img src={image.preview} alt={image.name} />{/if}
         <span>{image.name}</span>
         {#if editable}<button type="button" title="Убрать изображение" aria-label={'Убрать ' + image.name}
-          onclick={() => removeImage(image.id)}>×</button>{/if}
+          onclick={() => removeImage(image.id)}><Icon name="close" size={12} /></button>{/if}
       </div>
     {/each}
   </div>
 {/snippet}
 
-<section class="chat" aria-label="Чат с моделью" hidden={!active}>
+<section class="chat" aria-label="Чат с моделью" hidden={!active}
+  bind:clientWidth={chatWidth} style:--chat-list-width={`${listWidth}px`}>
   <aside class="folder-panel" aria-label="Список чатов">
     <div class="panel-heading">
       <strong>Чаты</strong>
       <button class="accent-button" title="Новый чат" aria-label="Новый чат" disabled={!historyReady} onclick={newChat}><Icon name="plus" size={18} /></button>
     </div>
-    <ChatTools {config} {selection} {liveModels} bind:changing={modelChanging} onSave={onSaveConfig}
-      onSettings={onModelSettings} onFiles={addFiles} canAttach={Boolean(conversation && !sending && !adding[conversation.id])} />
     <div class="folder-list">
       {#each group?.chats ?? [] as chat, index (chat.id)}
         {@const title = conversationTitle(chat, index)}
@@ -491,6 +496,8 @@
         </div>
       {/each}
     </div>
+    <PanelDivider bind:width={() => listWidth, (value) => preferredListWidth = value}
+      minWidth={112} maxWidth={maxListWidth} storageKey="my-simple-ai-chat-list-width" label="Ширина списка чатов" />
   </aside>
   <div class="chat-content">
   {#if saveFailed || historyDiskFailed}<p class="status error" role="status">Не удалось записать или прочитать одно из хранилищ истории.</p>{/if}
@@ -538,46 +545,43 @@
     {/if}
   {/if}
   {#if sendError}<p class="status error" role="status">{sendError}</p>{/if}
-  {#if !sending && draftImages.length}{@render attachments(draftImages, true)}{/if}
   {#if draftImages.length && !selection && !sending}
-    <p class="status" role="status">{config.profiles.length ? 'Выберите модель слева, чтобы отправить изображение.' : 'Добавьте подключение в настройках моделей, чтобы отправить изображение.'}</p>
+    <p class="status" role="status">{config.profiles.length ? 'Выберите модель в поле сообщения, чтобы отправить изображение.' : 'Добавьте подключение в настройках моделей, чтобы отправить изображение.'}</p>
   {/if}
   {#if adding[conversation.id]}<p role="status" class="status">Прикрепляю изображения…</p>{/if}
   <form class="composer" onsubmit={send}>
-    <textarea aria-label="Сообщение" aria-describedby="composer-keys" placeholder={draftImages.length ? 'Подпись к изображению (необязательно)' : browserPageOpen ? 'Что на странице?' : 'Введите сообщение'}
-      rows="1" bind:this={composer} onpaste={pasteImages}
-      value={sending ? '' : draft} disabled={sending}
-      oninput={(event) => { if (conversation) conversation.draft = event.currentTarget.value }}
-      onkeydown={(event) => {
-        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-          event.preventDefault()
-          event.currentTarget.form?.requestSubmit()
-        }
-      }}></textarea>
+      {#if !sending && draftImages.length}{@render attachments(draftImages, true)}{/if}
+      <textarea aria-label="Сообщение" aria-describedby="composer-keys" placeholder={draftImages.length ? 'Подпись к изображению (необязательно)' : browserPageOpen ? 'Что на странице?' : 'Введите сообщение'}
+        rows="1" bind:this={composer} onpaste={pasteImages}
+        value={sending ? '' : draft} disabled={sending}
+        oninput={(event) => { if (conversation) conversation.draft = event.currentTarget.value }}
+        onkeydown={(event) => {
+          if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+            event.preventDefault()
+            event.currentTarget.form?.requestSubmit()
+          }
+        }}></textarea>
     <div class="composer-meta">
       <span id="composer-keys" hidden>Enter — отправить · Shift+Enter — новая строка</span>
-      <button type="button" class="model-status" class:available={availability === 'available'}
-        class:unavailable={availability === 'unavailable' || availability === 'unlisted'}
-        title={statusDetail ? `${statusText[availability]}. ${statusDetail}` : statusText[availability]}
-        onclick={retryStatus}>
-        <span aria-hidden="true" class="status-dot"></span>{statusText[availability]}
-      </button>
-      {#if selection}
-        <span class:over-limit={capacity !== null && estimated >= capacity}
-          title="Оценка текста истории и черновика. Изображения, снимок веб-страницы и шаблон модели в оценку не входят.">
-          Контекст ≈ {tokenFormat.format(estimated)}
-          {#if capacity !== null}/ {tokenFormat.format(capacity)} ток.
-          {:else}ток. · лимит неизвестен{/if}
-          {#if browserOpen && browserPageOpen} · без страницы{/if}
-        </span>
-        {#if usage}
-          <span title="Токены последнего запроса по данным сервера">Последний ответ сервера:
-            {#if usage.input !== null}{tokenFormat.format(usage.input)} вход{/if}
-            {#if usage.input !== null && usage.output !== null} · {/if}
-            {#if usage.output !== null}{tokenFormat.format(usage.output)} ответ{/if}
-          </span>
-        {/if}
+      {#if active}
+        {#key conversation.id}
+          <AttachmentMenu disabled={Boolean(sending || adding[conversation.id])} onFiles={addFiles} />
+        {/key}
       {/if}
+      <div class="model-controls">
+        {#if active}<ChatTools {config} {selection} {liveModels} bind:temperature bind:changing={modelChanging} onSave={onSaveConfig} />{/if}
+        <button type="button" class="model-status" class:available={availability === 'available'}
+          class:unavailable={availability === 'unavailable' || availability === 'unlisted'}
+          aria-label={statusText[availability]} disabled={!selection}
+          title={[statusText[availability], statusDetail, selection ? 'Нажмите, чтобы проверить ещё раз' : ''].filter(Boolean).join('. ')}
+          onclick={retryStatus}>
+          <span aria-hidden="true" class="status-dot">{availability === 'unavailable' || availability === 'unlisted' ? '!' : ''}</span>
+        </button>
+      </div>
+      <button class="send-message" type="submit" disabled={!canSend} title="Отправить сообщение" aria-label="Отправить сообщение">
+        <Icon name="send" size={16} />
+      </button>
+      <ContextIndicator used={estimated} limit={capacity} usage={selection ? usage : null} />
     </div>
   </form>
   {:else}
@@ -588,19 +592,19 @@
 </section>
 
 <style>
-  .chat { min-width: 0; min-height: 0; display: grid; grid-template-columns: clamp(112px, 25%, 176px) minmax(0, 1fr); }
+  .chat { min-width: 0; min-height: 0; display: grid; grid-template-columns: var(--chat-list-width) minmax(0, 1fr); }
   .chat-content {
     --message-gutter: max(12px, calc((100% - 38rem) / 2));
     min-width: 0; min-height: 0; display: flex; flex-direction: column;
   }
 
   .chat[hidden] { display: none; }
-  .folder-panel { grid-template-rows: 32px auto minmax(0, 1fr); }
   .attachments { display: flex; flex-wrap: wrap; gap: 5px; padding: 5px 8px; }
   .attachment { position: relative; display: grid; width: min(88px, 100%); align-content: start; padding: 3px; border: 1px solid var(--border); background: var(--raised); border-radius: 5px; }
   .attachment img { width: 100%; height: 48px; object-fit: contain; }
   .attachment span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-  .attachment button { position: absolute; right: 1px; top: 1px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--text); cursor: pointer; }
+  .attachment button { display: grid; place-items: center; min-height: 18px; min-width: 18px; padding: 0; position: absolute; right: 1px; top: 1px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--text); cursor: pointer; }
+  .attachment button:hover { background: var(--hover); }
   .request-progress { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; padding: 5px var(--message-gutter); color: var(--muted); font-size: 12px; }
   .progress-toggle { display: inline-flex; gap: 4px; align-items: center; vertical-align: middle; padding: 3px 4px; border: 0; border-radius: 4px; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
   .progress-toggle:hover { background: var(--hover); }
@@ -608,7 +612,6 @@
   .live-preview { min-height: 0; max-height: min(24vh, 14rem); margin: 0 var(--message-gutter) 5px; padding: 7px 10px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-left: 2px solid var(--border); color: var(--text); background: var(--surface); font-size: 13px; }
   .live-text { white-space: pre-wrap; overflow-wrap: anywhere; }
   article small { color: var(--muted); }
-  textarea { min-width: 0; border: 1px solid var(--field-border); border-radius: 5px; background: var(--raised); color: var(--text); font: inherit; }
   .transcript { flex: 1; min-height: 0; overflow-y: auto; padding: 12px var(--message-gutter); }
   .folder-list, .transcript, .live-preview, textarea { scrollbar-width: none; }
   .folder-list::-webkit-scrollbar, .transcript::-webkit-scrollbar, .live-preview::-webkit-scrollbar, textarea::-webkit-scrollbar {
@@ -624,14 +627,21 @@
   .browser-result { white-space: pre-wrap; overflow-wrap: anywhere; }
   .status { margin: 0; padding: 8px 12px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
   .error { color: var(--danger); }
-  .composer { display: grid; gap: 5px; padding: 8px; border-top: 1px solid var(--border); }
-  textarea { display: block; width: 100%; padding: 7px; line-height: 18px; field-sizing: content;
-    min-height: 34px; max-height: clamp(72px, 30vh, 240px); overflow-y: auto; resize: none; }
-  .composer-meta { display: flex; flex-wrap: wrap; gap: 3px 14px; color: var(--muted); font-size: 11px; }
-  .over-limit, .model-status.unavailable { color: var(--danger); }
-  .model-status { display: inline-flex; align-items: center; gap: 5px; padding: 1px 4px; border: 0;
+  .composer { container-type: inline-size; display: grid; gap: 3px; margin: 4px var(--message-gutter) 12px; padding: 6px; border-radius: 9px; background: var(--raised); }
+  textarea { display: block; width: 100%; min-width: 0; padding: 7px 6px; border: 0; border-radius: 4px; background: transparent; color: var(--text); font: inherit; line-height: 18px; field-sizing: content;
+    min-height: 36px; max-height: clamp(72px, 30vh, 240px); overflow-y: auto; resize: none; }
+  textarea:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+  .composer-meta { display: flex; align-items: center; gap: 3px; min-width: 0; color: var(--muted); }
+  .model-controls { display: inline-flex; align-items: center; min-width: 0; }
+  .send-message { display: grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; margin-left: auto; border: 0; border-radius: 5px; background: var(--accent); color: var(--bg); cursor: pointer; }
+  .send-message:hover:enabled { filter: brightness(light-dark(.86, 1.12)); }
+  .send-message:focus-visible { outline-color: var(--text); }
+  .send-message:disabled { background: var(--surface); color: var(--muted); opacity: .5; cursor: default; }
+  .model-status.unavailable { color: var(--danger); }
+  .model-status { display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border: 0;
     border-radius: 4px; background: none; color: var(--muted); font: inherit; cursor: pointer; }
   .model-status:hover { background: var(--hover); }
-  .model-status.available { color: light-dark(#226b38, #79d99b); }
+  .model-status.available { color: var(--success); }
   .status-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .unavailable .status-dot { width: 13px; height: 13px; border: 1px solid currentColor; background: transparent; text-align: center; font-size: 10px; font-weight: bold; line-height: 11px; }
 </style>

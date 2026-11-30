@@ -83,10 +83,10 @@
     padding: 11px 12px; border: 1px solid var(--border); border-radius: 7px;
     background: transparent; color: inherit; text-align: left; cursor: pointer;
   }
-  .folder-setting:hover:not(:disabled) { background: color-mix(in srgb, currentColor 6%, transparent); }
+  .folder-setting:hover:not(:disabled) { background: var(--hover); }
   .folder-label { display: grid; gap: 3px; }
   .folder-path { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
   .switch-track { width: 32px; height: 18px; border: 1px solid var(--border); border-radius: 10px; padding: 2px; }
   .switch-track::before { content: ''; display: block; width: 12px; height: 12px; border-radius: 50%; background: var(--muted); }
-  .switch-track.enabled::before { margin-left: auto; background: currentColor; }
+  .switch-track.enabled::before { margin-left: auto; background: var(--accent); }
 </style>

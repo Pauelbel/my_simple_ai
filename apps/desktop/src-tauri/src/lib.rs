@@ -9,6 +9,8 @@ use tauri_plugin_dialog::DialogExt;
 use walkdir::WalkDir;
 
 mod chat;
+#[cfg(windows)]
+mod model_key;
 mod updates;
 
 struct AppState {
@@ -86,12 +88,57 @@ fn set_notes_root(
 }
 
 fn write_notes_root(file: &Path, root: &Path) -> std::io::Result<()> {
+    write_app_json(file, root)
+}
+
+fn write_app_json<T: Serialize + ?Sized>(file: &Path, value: &T) -> std::io::Result<()> {
     let directory = file.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(directory)?;
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    serde_json::to_writer(temporary.as_file_mut(), root)?;
+    serde_json::to_writer(temporary.as_file_mut(), value)?;
     temporary.persist(file)?;
     Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum AppDataKind {
+    ModelProfiles,
+    ChatHistory,
+}
+
+impl AppDataKind {
+    fn path(self, app: &tauri::AppHandle) -> tauri::Result<PathBuf> {
+        Ok(app.path().app_data_dir()?.join(match self {
+            Self::ModelProfiles => "model-profiles.json",
+            Self::ChatHistory => "chat-history.json",
+        }))
+    }
+}
+
+#[tauri::command]
+fn load_app_data(
+    app: tauri::AppHandle,
+    kind: AppDataKind,
+) -> Result<Option<serde_json::Value>, String> {
+    let file = kind.path(&app).map_err(|error| error.to_string())?;
+    match fs::read(file) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[tauri::command]
+fn save_app_data(
+    app: tauri::AppHandle,
+    kind: AppDataKind,
+    data: serde_json::Value,
+) -> Result<(), String> {
+    let file = kind.path(&app).map_err(|error| error.to_string())?;
+    write_app_json(&file, &data).map_err(|error| error.to_string())
 }
 
 fn stored_notes_root(file: &Path) -> Option<PathBuf> {
@@ -508,7 +555,12 @@ pub fn run() {
                 updates::install_update,
                 chat::model_list,
                 chat::model_chat,
+                chat::stop_model_chat,
                 chat::model_context,
+                #[cfg(windows)]
+                chat::protect_model_key,
+                load_app_data,
+                save_app_data,
                 #[cfg(windows)]
                 browser::browser_layout,
                 #[cfg(windows)]

@@ -1,4 +1,4 @@
-export type Role = 'button' | 'link' | 'field' | 'select' | 'text'
+export type Role = 'button' | 'link' | 'control' | 'field' | 'select' | 'text'
 export type Target = { role: Role; label?: string }
 export type BrowserStep =
   | { kind: 'find' | 'highlight' | 'click'; target: Target }
@@ -7,7 +7,7 @@ export type BrowserStep =
   | { kind: 'read' | 'clear' }
 
 const quote = /«([^»]*)»|„([^“]*)“|“([^”]*)”|"([^"]*)"/gu
-const lead = /^(?:пожалуйста,?\s+)?(?:можешь\s+)?/iu
+const lead = /^(?:(?:пожалуйста|можешь|можете|давай|давайте),?\s+)*/iu
 const command = /^(?:нажми(?:те)?|кликни(?:те)?|открой(?:те)?\s+ссылку|перейди(?:те)?\s+(?:по\s+)?ссылк[еу]|выдели(?:те)?|подсвети(?:те)?|пометь(?:те)?|найди(?:те)?|заполни(?:те)?|введи(?:те)?|выбери(?:те)?|прокрути(?:те)?|прочитай(?:те)?|сними(?:те)?\s+подсветку|убери(?:те)?\s+подсветку|очисти(?:те)?\s+подсветку)(?:\s|$)/iu
 
 export function isBrowserRequest(text: string): boolean {
@@ -37,7 +37,7 @@ function targetRole(text: string, fallback: Role): Role {
   if (/ссылк/iu.test(text)) return 'link'
   if (/спис[ко]|меню/iu.test(text)) return 'select'
   if (/(?:^|\s)(?:поле|поля|полей|ввод)(?:\s|$)/iu.test(text)) return 'field'
-  if (/кнопк/iu.test(text)) return 'button'
+  if (/кноп(?:к|очк)/iu.test(text)) return 'button'
   if (/текст|заголов/iu.test(text)) return 'text'
   return fallback
 }
@@ -65,9 +65,14 @@ function parseStep(source: string): BrowserStep | null {
     return label || plural ? { kind, target: { role, label } } : null
   }
   if (/^(?:нажми|кликни|открой|перейди)(?:те)?(?:\s|$)/iu.test(text)) {
-    const unquoted = text.match(/^(?:нажми|кликни|открой|перейди)(?:те)?\s+(?:(?:на|по)\s+)?(?:кнопку|ссылку|ссылке)\s+(.+?)[.!?]?$/iu)?.[1]
-    const label = (first ?? unquoted)?.trim()
-    return label ? { kind: 'click', target: { role: targetRole(outside, 'button'), label } } : null
+    const match = text.match(/^(нажми|кликни|открой|перейди)(?:те)?\s+(?:(?:на|по)\s+)?(?:(кнопку|кнопочку|кнопке|кнопочке|ссылку|ссылке)\s+)?(.+?)[.!?]?$/iu)
+    if (!match) return null
+    const [, verb, type, unquoted] = match
+    const role = /^ссылк/iu.test(type ?? '') || /^(?:открой|перейди)$/iu.test(verb) ? 'link'
+      : type ? 'button' : 'control'
+    const label = (first ?? unquoted).trim()
+    return label && (first || !/^(?:кнопку|кнопочку|ссылку|сюда|туда)$/iu.test(label))
+      ? { kind: 'click', target: { role, label } } : null
   }
   if (/^(?:заполни|введи)(?:те)?(?:\s|$)/iu.test(text) && first && second !== undefined) {
     const valueFirst = /^введи/iu.test(text)  && /\sв\s+(?:поле\s*)?$/iu.test(text.slice(0, [...text.matchAll(quote)][1].index))

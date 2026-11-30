@@ -1,19 +1,22 @@
 <script lang="ts">
-  import { invoke } from '@tauri-apps/api/core'
-  import { tick, untrack } from 'svelte'
+  import { Channel, invoke } from '@tauri-apps/api/core'
+  import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { isBrowserRequest, parseBrowserSteps, type BrowserStep } from './browser-intent'
   import DeleteDialog from './DeleteDialog.svelte'
+  import ChatMarkdown from './ChatMarkdown.svelte'
   import Icon from './Icon.svelte'
-  import { asksAboutPage, conversationTitle, loadChatHistory, newConversation, saveChatHistory, type ChatMessage as Message } from './chat-history'
+  import UserMessage from './UserMessage.svelte'
+  import { asksAboutPage, conversationTitle, loadChatHistory, newConversation, parseChatHistory, saveChatHistory, type ChatMessage as Message } from './chat-history'
   import { providers, type ModelSelection } from './model-config'
 
-  let { active, browserOpen, browserPageOpen, browserTabId, selection, onModelSettings }: {
+  let { active, browserOpen, browserPageOpen, browserTabId, selection, onModelSettings, onOpenLink }: {
     active: boolean
     browserOpen: boolean
     browserPageOpen: boolean
     browserTabId: string
     selection: ModelSelection | null
     onModelSettings: () => void
+    onOpenLink?: (url: string) => boolean
   } = $props()
   type PageSnapshot = { url: string; title: string; text: string; buttons: string[] }
   type StepResult = { count: number; names: string[]; state: PageSnapshot | null }
@@ -24,16 +27,30 @@
   const encoder = new TextEncoder()
   const estimateTokens = (text: string) => Math.ceil(encoder.encode(text).length / 4) + 4
 
-  let history = $state(loadChatHistory())
+  let group = $state(loadChatHistory())
+  let historyReady = $state(false)
+  let historyDiskWritable = false
+  let historyDiskFailed = $state(false)
   let scope = $derived(selection
     ? JSON.stringify([selection.id, selection.connection.provider, selection.connection.server, selection.model]) : 'browser')
-  let group = $derived(history[scope])
-  let conversation = $derived(group?.chats.find(chat => chat.id === group.selectedId))
-  let pending = $state<Record<string, Message>>({})
+  let conversation = $derived(group?.chats.find(chat => chat.id === group?.selectedId))
+  type LiveRequest = {
+    token: string; question: Message; stage: string; text: string
+    started: number; updated: number; modelStarted: boolean
+  }
+  type ModelProgress = { kind: 'waiting' | 'receiving' | 'activity' } | { kind: 'delta'; text: string }
+  let pending = $state<Record<string, LiveRequest>>({})
   let errors = $state<Record<string, string>>({})
   let response = $derived(conversation && pending[conversation.id])
   let sending = $derived(Boolean(response))
-  let messages = $derived(response ? [...(conversation?.messages ?? []), response] : conversation?.messages ?? [])
+  let messages = $derived(response ? [...(conversation?.messages ?? []), response.question] : conversation?.messages ?? [])
+  let now = $state(Date.now())
+  $effect(() => {
+    if (!active || !sending) return
+    now = Date.now()
+    const timer = window.setInterval(() => { now = Date.now() }, 1000)
+    return () => window.clearInterval(timer)
+  })
   let draft = $derived(conversation?.draft ?? '')
   let sendError = $derived(conversation ? errors[conversation.id] : '')
   let capacityByThread = $state<Record<string, number | null>>({})
@@ -42,24 +59,41 @@
   let usage = $derived(conversation ? usageByThread[conversation.id] ?? null : null)
   let saveFailed = $state(false)
   let deleteDialog = $state<ReturnType<typeof DeleteDialog>>()
-  let deleteTarget: { scope: string; id: string } | undefined
+  let deleteTarget: string | undefined
   let transcript = $state<HTMLDivElement>()
   let composer = $state<HTMLTextAreaElement>()
   let canSend = $derived(draft.trim() && !sending && (isBrowserRequest(draft.trim()) || selection !== null))
 
   let estimated = $derived(
-    messages.reduce((total, message) => total + (message.local ? 0 : estimateTokens(message.content)), 0)
+    messages.reduce((total, message) => total + (message.modelScope === scope && !message.interrupted ? estimateTokens(message.content) : 0), 0)
     + (!sending && draft.trim() && !isBrowserRequest(draft.trim()) ? estimateTokens(draft.trim()) : 0)
   )
 
   $effect(() => {
-    if (active && !group) {
+    if (active && historyReady && !group) {
       const chat = newConversation()
-      history[scope] = { selectedId: chat.id, chats: [chat] }
+      group = { selectedId: chat.id, chats: [chat] }
     }
   })
 
-  $effect(() => { saveFailed = !saveChatHistory(history) })
+  onMount(() => {
+    void invoke<unknown>('load_app_data', { kind: 'chatHistory' }).then(data => {
+      const saved = parseChatHistory(data)
+      if (saved) group = saved
+      else if (data !== null) throw new Error('Invalid chat history')
+      historyDiskWritable = true
+    }).catch(() => { historyDiskFailed = true }).finally(() => { historyReady = true })
+  })
+
+  $effect(() => {
+    if (!historyReady || !group) return
+    saveFailed = !saveChatHistory(group)
+    if (historyDiskWritable) {
+      void invoke('save_app_data', { kind: 'chatHistory', data: { all: $state.snapshot(group) } })
+        .then(() => { historyDiskFailed = false })
+        .catch(() => { historyDiskFailed = true })
+    }
+  })
 
   let availability = $state<'missing' | 'checking' | 'available' | 'unavailable' | 'unlisted'>('missing')
   const statusText = {
@@ -135,20 +169,24 @@
     browserEpoch += 1
   })
 
-  async function runBrowserSteps(id: string, tabId: string, epoch: number, steps: BrowserStep[]) {
+  async function runBrowserSteps(id: string, token: string, tabId: string, epoch: number, steps: BrowserStep[]) {
     const lines: string[] = []
     const sameTab = () => browserOpen && browserTabId === tabId && browserEpoch === epoch
     for (const [index, action] of steps.entries()) {
-      if (!pending[id]) break
+      if (pending[id]?.token !== token) break
       if (!sameTab()) {
         lines.push('Сценарий остановлен: активная вкладка изменилась.')
         break
       }
       try {
+        const labels = { find: 'поиск', highlight: 'подсветка', click: 'нажатие', fill: 'ввод текста', select: 'выбор варианта', scroll: 'прокрутка', read: 'чтение', clear: 'снятие подсветки' }
+        pending[id].stage = `Браузер · шаг ${index + 1} из ${steps.length} · ${labels[action.kind]}`
+        pending[id].updated = Date.now()
         const result = await invoke<StepResult>('browser_step', { tabId, action })
-        if (!pending[id]) break
+        if (pending[id]?.token !== token) break
         const summary = summarizeStep(action, result)
         lines.push(steps.length > 1 ? `${index + 1}. ${summary}` : summary)
+        pending[id].text = lines.join('\n')
         if (!sameTab()) {
           lines.push('Сценарий остановлен: активная вкладка изменилась.')
           break
@@ -184,74 +222,132 @@
     if (transcript) transcript.scrollTop = transcript.scrollHeight
   }
 
+  function cancelNative(token: string) {
+    return invoke('stop_model_chat', { requestId: token })
+  }
+
+  function retainPartial(chat: typeof conversation, live: LiveRequest) {
+    if (!chat || !live.text) return
+    chat.messages = [...chat.messages, { ...live.question, interrupted: true },
+      { role: 'assistant', content: live.text, local: live.question.local, modelScope: live.question.modelScope, interrupted: true }]
+  }
+
+  function stop(id: string) {
+    const live = pending[id]
+    if (!live) return
+    delete pending[id]
+    retainPartial(group?.chats.find(chat => chat.id === id), live)
+    errors[id] = live.question.local ? 'Сценарий остановлен. Уже начатый шаг мог выполниться.' : 'Запрос остановлен. Можно изменить сообщение и отправить снова.'
+    if (live.modelStarted) void cancelNative(live.token).catch(() => {
+      if (!pending[id] && errors[id]) errors[id] = 'Приём ответа остановлен. Сервер не подтвердил отмену запроса.'
+    })
+    void tick().then(() => { if (conversation?.id === id) composer?.focus() })
+  }
+
+  onDestroy(() => {
+    for (const live of Object.values(pending)) {
+      if (live.modelStarted) void cancelNative(live.token).catch(() => {})
+    }
+    pending = {}
+  })
+
   async function send(event: SubmitEvent) {
     event.preventDefault()
-    const content = draft.trim()
+    const content = draft
+    const intent = content.trim()
     const chat = conversation
     if (!canSend || !chat) return
     const currentScope = scope
     const id = chat.id
-    const local = isBrowserRequest(content)
+    const local = isBrowserRequest(intent)
     const tab = browserTabId
     const epoch = browserEpoch
     const hasPage = browserOpen && browserPageOpen && Boolean(tab)
-    const readPage = !local && hasPage && asksAboutPage(content, chat.pageTopic)
+    const readPage = !local && hasPage && asksAboutPage(intent, chat.pageTopic)
     if (local && !hasPage) {
       errors[id] = 'Откройте страницу в панели браузера.'
       return
     }
-    const steps = local ? parseBrowserSteps(content) : null
+    const steps = local ? parseBrowserSteps(intent) : null
     if (local && !steps) {
       errors[id] = 'Уточните действие и подписи элементов. Например, «Нажми ссылку „Каталог“, затем найди кнопку „Фильтр“». До 8 шагов.'
       return
     }
     const currentSelection = selection
     if (!local && !currentSelection) return
-    const question: Message = local ? { role: 'user', content, local: true } : { role: 'user', content }
+    const question: Message = local ? { role: 'user', content, local: true }
+      : { role: 'user', content, modelScope: currentScope }
     const request = [...chat.messages, question]
-    pending[id] = question
+    const token = crypto.randomUUID()
+    const started = Date.now()
+    pending[id] = { token, question, text: '', stage: readPage ? 'Читаю страницу' : 'Отправляю запрос', started, updated: started, modelStarted: false }
+    const current = () => pending[id]?.token === token
     delete errors[id]
     void scrollToEnd()
     try {
       let result: ModelReply
       let usedPage = false
       if (steps) {
-        const content = await runBrowserSteps(id, tab, epoch, steps)
+        const content = await runBrowserSteps(id, token, tab, epoch, steps)
         result = { message: { role: 'assistant', content, local: true }, usage: null }
       } else if (currentSelection) {
         const { connection, model } = currentSelection
         const page = readPage ? await invoke<PageSnapshot>('browser_snapshot', { tabId: tab }) : undefined
-        if (!pending[id]) return
+        if (!current()) return
         usedPage = Boolean(page)
-        const context = request.filter(message => !message.local)
-        result = await invoke<ModelReply>('model_chat', { connection, model, messages: context, page })
-        if (pending[id] && capacityByThread[currentScope] == null && connection.provider === 'ollama') {
+        const context = request.filter(message => message.modelScope === currentScope && !message.interrupted)
+        const progress = new Channel<ModelProgress>()
+        progress.onmessage = (event) => {
+          if (!current()) {
+            if (event.kind === 'waiting') void cancelNative(token).catch(() => {})
+            return
+          }
+          const live = pending[id]
+          live.updated = Date.now()
+          if (event.kind === 'waiting') live.stage = 'Жду ответа сервера'
+          else if (event.kind === 'receiving') live.stage = 'Сервер ответил, жду текст'
+          else if (event.kind === 'activity' && !live.text) live.stage = 'Получаю данные от модели, жду текст'
+          else if (event.kind === 'delta') {
+            const follow = active && conversation?.id === id && transcript && transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 64
+            live.stage = 'Получаю ответ'
+            live.text += event.text
+            if (follow) void scrollToEnd()
+          }
+        }
+        pending[id].modelStarted = true
+        result = await invoke<ModelReply>('model_chat', { connection, model, messages: context, page, requestId: token, progress })
+        if (current() && capacityByThread[currentScope] == null && connection.provider === 'ollama') {
           void refreshCapacity(currentSelection, currentScope)
         }
       } else {
         return
       }
-      if (!pending[id]) return
-      chat.messages = [...request, result.message]
+      if (!current()) return
+      chat.messages = [...request, local ? result.message : { ...result.message, modelScope: currentScope }]
       chat.draft = ''
+      chat.pageTopic = local ? hasPage && browserTabId === tab && browserEpoch === epoch : usedPage
       if (!local) {
-        chat.pageTopic = usedPage
         usageByThread[id] = result.usage
       }
     } catch (error) {
-      if (pending[id]) errors[id] = String(error)
+      if (current()) {
+        retainPartial(chat, pending[id])
+        errors[id] = String(error)
+      }
     } finally {
-      delete pending[id]
-      if (active && conversation?.id === id) {
-        await scrollToEnd()
-        if (active && conversation?.id === id) composer?.focus()
+      if (current()) {
+        delete pending[id]
+        if (active && conversation?.id === id) {
+          await scrollToEnd()
+          if (active && conversation?.id === id && !pending[id]) composer?.focus()
+        }
       }
     }
   }
 
   async function newChat() {
     const chat = newConversation()
-    history[scope] = { selectedId: chat.id, chats: [...(group?.chats ?? []), chat] }
+    group = { selectedId: chat.id, chats: [...(group?.chats ?? []), chat] }
     await tick()
     composer?.focus()
   }
@@ -262,21 +358,22 @@
   }
 
   function askDelete(id: string, title: string) {
-    deleteTarget = { scope, id }
+    deleteTarget = id
     void deleteDialog?.open(`Беседа «${title}» будет удалена вместе с сообщениями и черновиком.`)
   }
 
   function deleteChat() {
-    if (!deleteTarget) return
-    const { scope: key, id } = deleteTarget
-    const current = history[key]
+    if (!deleteTarget || !group) return
+    const id = deleteTarget
+    const current = group
     const index = current?.chats.findIndex(chat => chat.id === id) ?? -1
     if (index < 0) return
     const chats = current.chats.filter(chat => chat.id !== id)
     const selectedId = current.selectedId === id ? chats[index]?.id ?? chats[index - 1]?.id ?? '' : current.selectedId
-    const next = { ...history, [key]: { selectedId, chats } }
-    if (!saveChatHistory(next)) throw new Error('Не удалось сохранить список бесед.')
-    history = next
+    const next = { selectedId, chats }
+    if (!saveChatHistory(next) && !historyDiskWritable) throw new Error('Не удалось сохранить список бесед.')
+    group = next
+    if (pending[id]?.modelStarted) void cancelNative(pending[id].token).catch(() => {})
     delete pending[id]
     delete errors[id]
     delete usageByThread[id]
@@ -289,7 +386,7 @@
   <aside class="folder-panel" aria-label="Список чатов">
     <div class="panel-heading">
       <strong>Чаты</strong>
-      <button class="accent-button" title="Новый чат" aria-label="Новый чат" onclick={newChat}><Icon name="plus" size={18} /></button>
+      <button class="accent-button" title="Новый чат" aria-label="Новый чат" disabled={!historyReady} onclick={newChat}><Icon name="plus" size={18} /></button>
     </div>
     <div class="folder-list">
       {#each group?.chats ?? [] as chat, index (chat.id)}
@@ -308,18 +405,31 @@
     <span class="current-model">{selection ? selection.model : 'Выберите модель в настройках.'}</span>
     <button class="button" onclick={onModelSettings}>Настройки моделей</button>
   </div>
-  {#if saveFailed}<p class="status error" role="status">Не удалось сохранить чаты на этом устройстве.</p>{/if}
-  {#if conversation}
+  {#if saveFailed || historyDiskFailed}<p class="status error" role="status">Не удалось записать или прочитать одно из хранилищ истории.</p>{/if}
+  {#if historyReady && conversation}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can scroll the chat history.) -->
   <div class="transcript" role="log" aria-label="Сообщения чата" tabindex="0" bind:this={transcript}>
-    {#each messages as message}
+    {#key conversation.id}
+    {#each messages as message, index (index)}
       <article class:user={message.role === 'user'}>
-        <strong>{message.role === 'user' ? 'Вы' : message.local ? 'Браузер' : selection ? providers[selection.connection.provider].label : 'Модель'}</strong>
-        <div>{message.content}</div>
+        <strong class="message-author">{message.role === 'user' ? 'Вы' : message.local ? 'Браузер' : message.modelScope === scope && selection ? providers[selection.connection.provider].label : 'Модель'}</strong>
+        {#if message.role === 'user'}<UserMessage content={message.content} />
+        {:else if message.local}<div class="browser-result">{message.content}</div>
+        {:else}<ChatMarkdown content={message.content} {onOpenLink} />{/if}
+        {#if message.interrupted && message.role === 'assistant'}<small>Незавершённый ответ</small>{/if}
       </article>
     {/each}
-    {#if sending}<p class="status">Обрабатываю запрос…</p>{/if}
+    {/key}
+    {#if response?.text}<article class="live-text">{response.text}</article>{/if}
   </div>
+  {#if response}
+    <div class="request-progress">
+      <div><span role="status">{response.stage}</span> · {Math.max(0, Math.floor((now - response.started) / 1000))} с
+        {#if now - response.updated >= 15000}<div>Без новых данных {Math.floor((now - response.updated) / 1000)} с</div>{/if}
+      </div>
+      <button type="button" class="button" onclick={() => stop(conversation!.id)}>Остановить</button>
+    </div>
+  {/if}
   {#if sendError}<p class="status error" role="status">{sendError}</p>{/if}
   <form class="composer" onsubmit={send}>
     <textarea aria-label="Сообщение" aria-describedby="composer-keys" placeholder={browserOpen ? 'Что на странице?' : 'Введите сообщение'}
@@ -372,6 +482,9 @@
   .chat[hidden] { display: none; }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; border-bottom: 1px solid var(--border); }
   .current-model { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .request-progress { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; padding: 5px 9px; color: var(--muted); font-size: 12px; }
+  .live-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  article small { color: var(--muted); }
   textarea { min-width: 0; border: 1px solid var(--field-border); border-radius: 5px; background: var(--raised); color: var(--text); font: inherit; }
   .transcript { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; }
   .folder-list, .transcript, textarea { scrollbar-width: none; }
@@ -380,9 +493,12 @@
   }
   .transcript:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
   article { width: fit-content; max-width: min(90%, 75ch); margin-bottom: 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 14px; }
+  article:has(:global(.message-markdown :is(h1, h2, h3, h4, h5, h6, blockquote, ul, ol, pre, table))) {
+    width: min(90%, 72ch);
+  }
   article.user { margin-left: auto; background: var(--raised); }
-  article strong { display: block; margin-bottom: 4px; color: var(--muted); font-size: 12px; }
-  article div { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .message-author { display: block; margin-bottom: 7px; color: var(--muted); font-size: 12px; }
+  .browser-result { white-space: pre-wrap; overflow-wrap: anywhere; }
   .status { margin: 0; padding: 8px 12px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
   .error { color: var(--danger); }
   .composer { display: grid; gap: 5px; padding: 8px; border-top: 1px solid var(--border); }

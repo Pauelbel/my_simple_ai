@@ -107,6 +107,7 @@ function panelPage(request) {
   const selectors = {
     button: buttonSelector,
     link: 'a[href], [role="link"]',
+    control: buttonSelector + ', a[href], [role="link"]',
     field: 'textarea, input:not([type]), input[type="text"], input[type="search"], input[type="email"], input[type="url"], input[type="tel"], input[type="number"]',
     select: 'select',
     text: 'h1,h2,h3,h4,h5,h6,p,li,dt,dd,td,th,figcaption,[role="heading"],[role="paragraph"]',
@@ -125,7 +126,7 @@ function panelPage(request) {
     }).join(' '))
     if (referenced || ariaLabel || linked) return referenced || ariaLabel || linked
     if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
-      return action.target.role === 'button' ? labelOf(element)
+      return element.matches(buttonSelector) ? labelOf(element)
         : clean(element.placeholder || element.title || element.name || '')
     }
     return labelOf(element)
@@ -164,7 +165,7 @@ function panelPage(request) {
 
   const element = matches[0]
   if (!element.isConnected || !eligible(element)) return { error: 'Элемент недоступен для действия.' }
-  if (action.kind === 'click' && ['button', 'link'].includes(action.target.role)) {
+  if (action.kind === 'click' && ['button', 'link', 'control'].includes(action.target.role)) {
     HTMLElement.prototype.click.call(element)
   } else if (action.kind === 'fill' && action.target.role === 'field'
       && (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)) {
@@ -182,6 +183,12 @@ function panelPage(request) {
     Object.getOwnPropertyDescriptor(prototype, 'value').set.call(element, action.value)
     element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }))
     element.dispatchEvent(new Event('change', { bubbles: true }))
+    const expected = element instanceof HTMLTextAreaElement ? action.value.replace(/\r\n?/gu, '\n')
+      : element.type === 'email' || element.type === 'url' ? action.value.replace(/[\r\n]/gu, '').trim()
+      : action.value.replace(/[\r\n]/gu, '')
+    if (!element.isConnected || element.value !== expected) {
+      return { error: 'Страница не сохранила введённое значение. Проверьте поле.' }
+    }
   } else if (action.kind === 'select' && action.target.role === 'select' && element instanceof HTMLSelectElement) {
     const wanted = clean(action.value).toLocaleLowerCase()
     const options = Array.from(element.options).filter(option =>
@@ -190,6 +197,9 @@ function panelPage(request) {
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex').set.call(element, options[0].index)
     element.dispatchEvent(new Event('input', { bubbles: true }))
     element.dispatchEvent(new Event('change', { bubbles: true }))
+    if (!element.isConnected || element.selectedOptions[0] !== options[0]) {
+      return { error: 'Страница не сохранила выбранный вариант. Проверьте список.' }
+    }
   } else {
     return { error: 'Этот элемент не поддерживает указанное действие.' }
   }

@@ -56,11 +56,18 @@
     }
   })
 
-  function addTab() {
-    if (tabs.length >= maxTabs) return
-    const tab = blank()
+  export function addTab(url = ''): boolean {
+    if (tabs.length >= maxTabs) return false
+    const tab = { ...blank(), url }
     tabs.push(tab)
     selected = tab.id
+    return true
+  }
+
+  export function openBlank() {
+    const empty = tabs.find(tab => !tab.url)
+    if (empty) selected = empty.id
+    else addTab()
   }
 
   function closeTab(id: string) {
@@ -89,7 +96,7 @@
       {/each}
     </div>
     <button type="button" class="accent-button" title={tabs.length >= maxTabs ? 'Достигнут лимит вкладок' : 'Новая вкладка'}
-      aria-label="Новая вкладка" disabled={tabs.length >= maxTabs} onclick={addTab}><Icon name="plus" size={16} /></button>
+      aria-label="Новая вкладка" disabled={tabs.length >= maxTabs} onclick={() => addTab()}><Icon name="plus" size={16} /></button>
     {#if !current}<button type="button" class="tab-close" aria-label="Закрыть браузер" onclick={onClose}>×</button>{/if}
   </div>
   {#if saveFailed}<p role="status">Не удалось сохранить вкладки.</p>{/if}

@@ -198,34 +198,57 @@ pub async fn browser_action(
         action => action,
     };
 
-    let (send, mut receive) = tauri::async_runtime::channel(1);
-    child
-        .with_webview(move |platform| {
-            let result = unsafe {
-                platform.controller().CoreWebView2().and_then(|engine| {
-                    let mut can_go_back = Default::default();
-                    let mut can_go_forward = Default::default();
-                    engine.CanGoBack(&mut can_go_back)?;
-                    engine.CanGoForward(&mut can_go_forward)?;
-                    match action {
-                        Action::Back if can_go_back.as_bool() => engine.GoBack()?,
-                        Action::Forward if can_go_forward.as_bool() => engine.GoForward()?,
-                        Action::Reload => engine.Reload()?,
-                        Action::Devtools => engine.OpenDevToolsWindow()?,
-                        _ => {}
-                    }
-                    Ok((can_go_back.as_bool(), can_go_forward.as_bool()))
-                })
+    // Chromium's toolbar history can skip entries reached through a scripted link click.
+    // Traverse actual entries of this WebView, retaining same-document navigation as well.
+    let history =
+        page::devtools_call(&child, "Page.getNavigationHistory", serde_json::json!({})).await?;
+    let entries = history["entries"]
+        .as_array()
+        .ok_or("История вкладки недоступна.")?;
+    let index = history["currentIndex"]
+        .as_u64()
+        .ok_or("История вкладки недоступна.")? as usize;
+    let entry_id = |index: usize| entries.get(index).and_then(|entry| entry["id"].as_i64());
+    let back = index.checked_sub(1).and_then(entry_id);
+    let forward = entry_id(index + 1);
+    match action {
+        Action::Back | Action::Forward => {
+            let target = if matches!(action, Action::Back) {
+                back
+            } else {
+                forward
             };
-            let _ = send.try_send(result.map_err(|error| error.to_string()));
-        })
-        .map_err(|error| error.to_string())?;
-
-    let (can_go_back, can_go_forward) = receive.recv().await.ok_or("WebView2 недоступен")??;
+            if let Some(id) = target {
+                page::devtools_call(
+                    &child,
+                    "Page.navigateToHistoryEntry",
+                    serde_json::json!({ "entryId": id }),
+                )
+                .await?;
+            }
+        }
+        Action::Reload => child.reload().map_err(|error| error.to_string())?,
+        Action::Devtools => {
+            let (send, receive) = tokio::sync::oneshot::channel();
+            child
+                .with_webview(move |platform| {
+                    let result = unsafe {
+                        platform
+                            .controller()
+                            .CoreWebView2()
+                            .and_then(|engine| engine.OpenDevToolsWindow())
+                    };
+                    let _ = send.send(result.map_err(|error| error.to_string()));
+                })
+                .map_err(|error| error.to_string())?;
+            receive.await.map_err(|_| "WebView2 недоступен")??;
+        }
+        _ => {}
+    }
     let url = child.url().map_err(|error| error.to_string())?.to_string();
     Ok(Status {
         url,
-        can_go_back,
-        can_go_forward,
+        can_go_back: back.is_some(),
+        can_go_forward: forward.is_some(),
     })
 }

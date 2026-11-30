@@ -2323,8 +2323,10 @@ dependencies = [
 
 [[package]]
 name = "my-simple-ai"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
+ "base64 0.23.1",
+ "futures-util",
  "reqwest",
  "rustls",
  "serde",
@@ -2341,6 +2343,7 @@ dependencies = [
  "webview2-com",
  "windows-core",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

@@ -6,8 +6,8 @@ export const providers = {
   openAi: { label: 'OpenAI-совместимый API', defaultUrl: 'http://127.0.0.1:1234/v1' },
 } satisfies Record<Provider, { label: string; defaultUrl: string }>
 
-export type ModelConnection = { provider: Provider; server: string; apiKey?: string }
-export type ModelProfile = { id: string; provider: Provider; server: string; model: string; needsKey: boolean }
+export type ModelConnection = { provider: Provider; server: string; apiKey?: string; profileId?: string; protectedKey?: string }
+export type ModelProfile = { id: string; provider: Provider; server: string; model: string; needsKey: boolean; protectedKey?: string }
 export type ModelConfig = { profiles: ModelProfile[]; selectedId: string }
 export type ModelSelection = { id: string; connection: ModelConnection; model: string }
 
@@ -19,14 +19,8 @@ function isProvider(value: unknown): value is Provider {
 
 export function readModelConfig(): ModelConfig {
   try {
-    const stored = JSON.parse(localStorage.getItem(configKey) ?? 'null')
-    if (Array.isArray(stored?.profiles) && typeof stored.selectedId === 'string') {
-      const profiles = stored.profiles.filter((profile: ModelProfile) =>
-        profile && typeof profile.id === 'string' && isProvider(profile.provider)
-        && typeof profile.server === 'string' && typeof profile.model === 'string'
-        && typeof profile.needsKey === 'boolean')
-      return { profiles, selectedId: stored.selectedId }
-    }
+    const saved = parseModelConfig(JSON.parse(localStorage.getItem(configKey) ?? 'null'))
+    if (saved) return saved
     const legacy = JSON.parse(localStorage.getItem('my-simple-ai-model-connection')
       ?? localStorage.getItem('my-simple-ai-ollama-connection') ?? 'null')
     if (typeof legacy?.server === 'string' && typeof legacy?.model === 'string' && legacy.model) {
@@ -42,20 +36,33 @@ export function readModelConfig(): ModelConfig {
   return { profiles: [], selectedId: '' }
 }
 
+export function parseModelConfig(data: unknown): ModelConfig | undefined {
+  const stored = data as Partial<ModelConfig> | null
+  if (!Array.isArray(stored?.profiles) || typeof stored.selectedId !== 'string') return undefined
+  const profiles = stored.profiles.filter(profile =>
+    profile && typeof profile.id === 'string' && isProvider(profile.provider)
+    && typeof profile.server === 'string' && typeof profile.model === 'string'
+    && typeof profile.needsKey === 'boolean').map(({ id, provider, server, model, needsKey, protectedKey }) =>
+      ({ id, provider, server, model, needsKey, protectedKey: typeof protectedKey === 'string' ? protectedKey : undefined }))
+  return { profiles, selectedId: stored.selectedId }
+}
+
 export function writeModelConfig(config: ModelConfig) {
   try {
-    localStorage.setItem(configKey, JSON.stringify(config))
+    // The WebView fallback only keeps public connection settings.
+    const profiles = config.profiles.map(({ id, provider, server, model, needsKey }) => ({ id, provider, server, model, needsKey }))
+    localStorage.setItem(configKey, JSON.stringify({ profiles, selectedId: config.selectedId }))
   } catch {
     // The profiles remain available for this session.
   }
 }
 
-export function selectModel(config: ModelConfig, keys: Record<string, string>): ModelSelection | null {
+export function selectModel(config: ModelConfig): ModelSelection | null {
   const profile = config.profiles.find(item => item.id === config.selectedId)
-  if (!profile?.model || (profile.needsKey && !keys[profile.id])) return null
+  if (!profile?.model || (profile.needsKey && !profile.protectedKey)) return null
   return {
     id: profile.id,
-    connection: { provider: profile.provider, server: profile.server, apiKey: keys[profile.id] },
+    connection: { provider: profile.provider, server: profile.server, profileId: profile.id, protectedKey: profile.protectedKey },
     model: profile.model,
   }
 }

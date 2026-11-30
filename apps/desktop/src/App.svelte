@@ -4,7 +4,7 @@
   import { onMount, tick } from 'svelte'
   import NotesSettings from './lib/NotesSettings.svelte'
   import ModelSettings from './lib/ModelSettings.svelte'
-  import { readModelConfig, selectModel, writeModelConfig } from './lib/model-config'
+  import { parseModelConfig, readModelConfig, selectModel, writeModelConfig, type ModelConfig } from './lib/model-config'
   import Collections from './lib/Collections.svelte'
   import Icon from './lib/Icon.svelte'
   import FieldFrame from './lib/FieldFrame.svelte'
@@ -29,9 +29,31 @@
   let settingsBusy = $state(false)
   let settingsTab = $state<'general' | 'models'>('general')
   let modelConfig = $state(readModelConfig())
-  let modelSessionKeys = $state<Record<string, string>>({})
-  let modelSelection = $derived(selectModel(modelConfig, modelSessionKeys))
-  $effect(() => writeModelConfig(modelConfig))
+  let modelConfigReady = $state(false)
+  let modelDiskWritable = false
+  let modelStorageError = $state('')
+  let modelSelection = $derived(modelConfigReady ? selectModel(modelConfig) : null)
+
+  async function saveModelConfig(next: ModelConfig) {
+    if (!modelDiskWritable) throw new Error('Хранилище подключений недоступно. Проверьте доступ к файлу настроек.')
+    await invoke('save_app_data', { kind: 'modelProfiles', data: $state.snapshot(next) })
+    modelConfig = next
+    writeModelConfig(next)
+    modelStorageError = ''
+  }
+
+  onMount(() => {
+    if (!desktop) { modelConfigReady = true; return }
+    void invoke<unknown>('load_app_data', { kind: 'modelProfiles' }).then(async data => {
+      const saved = parseModelConfig(data)
+      if (saved) modelConfig = saved
+      else if (data !== null) throw new Error('Invalid model profiles')
+      modelDiskWritable = true
+      if (!saved && modelConfig.profiles.length) await saveModelConfig(modelConfig)
+    }).catch(() => {
+      modelStorageError = 'Не удалось загрузить модели из файла приложения.'
+    }).finally(() => { modelConfigReady = true })
+  })
 
   function openModelSettings() {
     settingsTab = 'models'
@@ -89,6 +111,7 @@
   let browserOpen = $state(false)
   let browserPageUrl = $state('')
   let browserTabId = $state('')
+  let browserPanel = $state<ReturnType<typeof BrowserPanel>>()
   let workspaceCollapsed = $state(false)
   let browserOnly = $derived(browserOpen && workspaceCollapsed)
 
@@ -99,7 +122,17 @@
 
   function toggleBrowser() {
     if (browserOpen) closeBrowser()
-    else browserOpen = true
+    else {
+      browserPanel?.openBlank()
+      browserOpen = true
+    }
+  }
+
+  function openChatLink(url: string): boolean {
+    if (updating || !browserPanel?.addTab(url)) return false
+    browserOpen = true
+    workspaceCollapsed = false
+    return true
   }
 
   function toggleSection(next: Section) {
@@ -701,7 +734,10 @@
           </nav>
         {/if}
         {#if desktop && settingsTab === 'models'}
-          <ModelSettings bind:config={modelConfig} bind:sessionKeys={modelSessionKeys} disabled={updating} />
+          {#if modelStorageError}<p class="error-banner" role="status">{modelStorageError}</p>{/if}
+          {#if modelConfigReady}
+            <ModelSettings config={modelConfig} onSave={saveModelConfig} bind:busy={settingsBusy} disabled={updating} />
+          {/if}
         {:else}
           <NotesSettings onChange={updateNotesFolder} {dark} onToggleTheme={toggleTheme} disabled={updating} bind:busy={settingsBusy} />
         {/if}
@@ -820,7 +856,7 @@
     {/if}
     {#if desktop}<Chat active={!browserOnly && section === 'chat'} browserOpen={browserOpen && !updating}
       browserPageOpen={Boolean(browserPageUrl)} {browserTabId} selection={modelSelection}
-      onModelSettings={openModelSettings} />{/if}
+      onModelSettings={openModelSettings} onOpenLink={browserAvailable ? openChatLink : undefined} />{/if}
   </main>
   {#if browserOpen && !browserOnly}
     <PanelDivider column growLeft label="Ширина панели браузера" storageKey="my-simple-ai-browser-width"
@@ -828,7 +864,7 @@
       bind:width={() => browserWidth, (value) => preferredBrowserWidth = value} />
   {/if}
   {#if browserAvailable}
-    <BrowserPanel open={browserOpen} suspended={updating} onClose={closeBrowser} bind:currentUrl={browserPageUrl} bind:activeTab={browserTabId} />
+    <BrowserPanel bind:this={browserPanel} open={browserOpen} suspended={updating} onClose={closeBrowser} bind:currentUrl={browserPageUrl} bind:activeTab={browserTabId} />
   {/if}
   {#if draggedFolder}
     <div class="folder-drag-preview" aria-hidden="true" style:left={dragPreview.x + 'px'} style:top={dragPreview.y + 'px'}>

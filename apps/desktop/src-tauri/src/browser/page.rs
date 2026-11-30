@@ -35,6 +35,7 @@ struct Evaluation {
 enum Role {
     Button,
     Link,
+    Control,
     Field,
     Select,
     Text,
@@ -210,7 +211,7 @@ async fn evaluate_page(
     serde_json::from_value(evaluation["result"]["value"].clone()).map_err(|_| PAGE_CHANGED.into())
 }
 
-async fn devtools_call(
+pub(super) async fn devtools_call(
     child: &Webview,
     method: &'static str,
     arguments: Value,

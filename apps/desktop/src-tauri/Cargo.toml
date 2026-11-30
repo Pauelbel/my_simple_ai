@@ -1,6 +1,6 @@
 [package]
 name = "my-simple-ai"
-version = "0.4.0"
+version = "0.4.1"
 description = "Local Markdown workspace"
 authors = ["My Simple AI contributors"]
 edition = "2021"
@@ -13,6 +13,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.5.3", features = [] }
 
 [dependencies]
+futures-util = "0.3"
+zeroize = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde = { version = "1", features = ["derive"] }
@@ -26,8 +28,9 @@ tempfile = "3"
 walkdir = "2.5"
 
 [target.'cfg(windows)'.dependencies]
+base64 = "0.23"
 tauri = { version = "2.12.0", features = ["unstable"] }
 tokio = { version = "1", features = ["sync", "time"] }
 webview2-com = "0.39"
 windows-core = "0.62"
-windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }

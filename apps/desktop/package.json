@@ -1,7 +1,7 @@
 {
   "name": "my-simple-ai-desktop",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.4.1",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
@@ -15,11 +15,15 @@
     "@lezer/highlight": "1.2.5",
     "@milkdown/crepe": "7.22.3",
     "@tauri-apps/api": "2.12.5",
-    "svelte": "5.59.1"
+    "remark-gfm": "4.0.1",
+    "remark-parse": "11.0.0",
+    "svelte": "5.59.1",
+    "unified": "11.0.5"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "6.2.1",
     "@tauri-apps/cli": "2.12.6",
+    "@types/mdast": "4.0.4",
     "svelte-check": "4.3.4",
     "typescript": "5.9.3",
     "vite": "7.3.8"

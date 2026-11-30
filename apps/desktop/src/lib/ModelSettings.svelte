@@ -3,36 +3,47 @@
   import { untrack } from 'svelte'
   import { providers, type ModelConfig, type ModelConnection, type ModelProfile, type Provider } from './model-config'
 
-  let { config = $bindable(), sessionKeys = $bindable(), disabled }: {
+  let { config, onSave, busy = $bindable(false), disabled }: {
     config: ModelConfig
-    sessionKeys: Record<string, string>
+    onSave: (next: ModelConfig) => Promise<void>
+    busy: boolean
     disabled: boolean
   } = $props()
 
-  function split(url: string) {
+  function splitAddress(server: string) {
     try {
-      const parsed = new URL(url)
-      const port = parsed.port
-      parsed.port = ''
-      return { address: parsed.href.replace(/\/+$/, ''), port }
+      const url = new URL(server)
+      const port = url.port
+      url.port = ''
+      return { address: url.href.replace(/\/+$/, ''), port }
     } catch {
-      return { address: url, port: '' }
+      return { address: server, port: '' }
     }
   }
 
   const initial = untrack(() => config.profiles.find(profile => profile.id === config.selectedId))
   const initialProvider = initial?.provider ?? 'llamaCpp'
-  const initialAddress = split(initial?.server ?? providers[initialProvider].defaultUrl)
+  const initialAddress = splitAddress(initial?.server ?? providers[initialProvider].defaultUrl)
   let profileId = $state(initial?.id ?? '')
   let provider = $state<Provider>(initialProvider)
   let address = $state(initialAddress.address)
   let port = $state(initialAddress.port)
-  let apiKey = $state(untrack(() => initial ? sessionKeys[initial.id] ?? '' : ''))
+  let portEdited = false
+  let apiKey = $state('')
   let model = $state(initial?.model ?? '')
   let verification = $state<{ connection: ModelConnection; models: string[] } | null>(null)
   let checking = $state(false)
   let status = $state('')
   let failed = $state(false)
+  let locked = $derived(disabled || checking || busy)
+  let editing = $derived(config.profiles.find(profile => profile.id === profileId))
+  let savedKey = $derived.by(() => {
+    try {
+      return editing?.provider === provider && editing.server === serverAddress() ? editing.protectedKey : undefined
+    } catch {
+      return undefined
+    }
+  })
 
   function resetStatus() {
     verification = null
@@ -44,42 +55,65 @@
     const previous = config.profiles.find(profile => profile.id === id)
     profileId = previous?.id ?? ''
     provider = previous?.provider ?? 'llamaCpp'
-    const endpoint = split(previous?.server ?? providers[provider].defaultUrl)
-    address = endpoint.address
-    port = endpoint.port
-    apiKey = previous ? sessionKeys[previous.id] ?? '' : ''
+    setAddress(previous?.server ?? providers[provider].defaultUrl)
+    apiKey = ''
     model = previous?.model ?? ''
     resetStatus()
   }
 
   function changeProvider(next: Provider) {
     provider = next
-    const endpoint = split(providers[next].defaultUrl)
-    address = endpoint.address
-    port = endpoint.port
+    setAddress(providers[next].defaultUrl)
     apiKey = ''
     model = ''
     resetStatus()
   }
 
-  function makeConnection(): ModelConnection {
-    const url = new URL(address.trim())
+  function setAddress(server: string) {
+    const endpoint = splitAddress(server)
+    address = endpoint.address
+    port = endpoint.port
+    portEdited = false
+  }
+
+  function changeAddress() {
+    if (!portEdited) port = ''
+    resetStatus()
+  }
+
+  function serverAddress(): string {
+    const input = address.trim()
+    const url = new URL(input)
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
       throw new Error('Введите HTTP или HTTPS адрес без логина, пароля и параметров.')
     }
     const customPort = port.trim()
-    if (customPort && !url.port) {
+    // URL.port is empty for an explicitly specified default port (80 or 443).
+    const hasAddressPort = url.port !== '' || /^https?:\/\/(?:\[[^\]]+\]|[^:/?#]+):\d+(?=[/?#]|$)/i.test(input)
+    if (customPort && !hasAddressPort) {
       if (!/^\d+$/.test(customPort) || Number(customPort) < 1 || Number(customPort) > 65535) {
         throw new Error('Введите порт от 1 до 65535.')
       }
       url.port = customPort
     }
-    return { provider, server: url.href.replace(/\/+$/, ''), apiKey: apiKey.trim() || undefined }
+    if (provider === 'openAi') {
+      const path = url.pathname.replace(/\/+$/, '')
+      if (path.endsWith('/v1/chat/completions')) {
+        url.pathname = path.slice(0, -'/chat/completions'.length)
+      }
+    }
+    return url.href.replace(/\/+$/, '')
+  }
+
+  function makeConnection(): ModelConnection {
+    const server = serverAddress()
+    if (apiKey.trim()) return { provider, server, apiKey: apiKey.trim() }
+    return { provider, server, profileId: profileId, protectedKey: savedKey }
   }
 
   async function checkConnection(event: SubmitEvent) {
     event.preventDefault()
-    if (checking || disabled) return
+    if (locked) return
     resetStatus()
     checking = true
     try {
@@ -91,9 +125,6 @@
           ? error.message : 'Введите адрес сервера, например http://127.0.0.1.')
       }
       const models = await invoke<string[]>('model_list', { connection })
-      const endpoint = split(connection.server)
-      address = endpoint.address
-      port = endpoint.port
       verification = { connection, models }
       if (!models.includes(model)) model = models[0] ?? ''
       status = models.length ? 'Подключение работает. Выберите модель и сохраните подключение.'
@@ -106,40 +137,70 @@
     }
   }
 
-  function saveProfile() {
-    if (!verification?.models.includes(model) || checking || disabled) return
+  async function saveProfile() {
+    if (!verification?.models.includes(model) || locked) return
     const { connection } = verification
     const id = profileId || crypto.randomUUID()
-    const profile: ModelProfile = {
-      id, provider: connection.provider, server: connection.server, model, needsKey: Boolean(connection.apiKey),
+    busy = true
+    try {
+      const protectedKey = connection.apiKey
+        ? await invoke<string>('protect_model_key', { connection: { ...connection, profileId: id } })
+        : connection.protectedKey
+      const profile: ModelProfile = {
+        id, provider: connection.provider, server: connection.server, model, needsKey: Boolean(protectedKey), protectedKey,
+      }
+      await onSave({ profiles: [...config.profiles.filter(item => item.id !== id), profile], selectedId: id })
+      profileId = id
+      apiKey = ''
+      verification = null
+      failed = false
+      status = 'Модель выбрана для чата.'
+    } catch (error) {
+      failed = true
+      status = 'Не удалось сохранить подключение. ' + String(error)
+    } finally {
+      busy = false
     }
-    if (connection.apiKey) sessionKeys = { ...sessionKeys, [id]: connection.apiKey }
-    else if (sessionKeys[id]) {
-      const next = { ...sessionKeys }
-      delete next[id]
-      sessionKeys = next
-    }
-    config = { profiles: [...config.profiles.filter(item => item.id !== id), profile], selectedId: id }
-    profileId = id
-    status = 'Модель выбрана для чата.'
   }
 
-  function useSaved() {
-    if (canUseSaved() && profileId) {
-      config = { ...config, selectedId: profileId }
+  async function forgetKey() {
+    if (locked || !savedKey) return
+    busy = true
+    try {
+      const profiles = config.profiles.map(profile => profile.id === profileId
+        ? { ...profile, needsKey: false, protectedKey: undefined } : profile)
+      await onSave({ ...config, profiles })
+      apiKey = ''
+      resetStatus()
+      status = 'Сохранённый ключ удалён.'
+    } catch (error) {
+      failed = true
+      status = 'Не удалось удалить ключ. ' + String(error)
+    } finally {
+      busy = false
+    }
+  }
+
+  async function useSaved() {
+    if (!canUseSaved()) return
+    busy = true
+    try {
+      await onSave({ ...config, selectedId: profileId })
       status = 'Сохранённая модель выбрана для чата.'
       failed = false
+    } catch (error) {
+      failed = true
+      status = 'Не удалось выбрать модель. ' + String(error)
+    } finally {
+      busy = false
     }
   }
 
   function canUseSaved() {
-    const previous = config.profiles.find(profile => profile.id === profileId)
-    if (!previous || disabled || checking || previous.id === config.selectedId) return false
-    if (previous.needsKey && !sessionKeys[previous.id]) return false
+    if (!editing || locked || editing.id === config.selectedId || apiKey.trim()) return false
+    if (editing.needsKey && !savedKey) return false
     try {
-      const current = makeConnection()
-      return current.provider === previous.provider && current.server === previous.server
-        && (current.apiKey ?? '') === (sessionKeys[previous.id] ?? '')
+      return provider === editing.provider && serverAddress() === editing.server
     } catch {
       return false
     }
@@ -151,35 +212,44 @@
     <h2 id="models-title">Модели</h2>
     <div class="profiles">
       <label for="model-profile">Подключение</label>
-      <select id="model-profile" value={profileId} onchange={(event) => editProfile(event.currentTarget.value)} disabled={checking || disabled}>
+      <select id="model-profile" value={profileId} onchange={(event) => editProfile(event.currentTarget.value)} disabled={locked}>
         <option value="">Новое подключение</option>
         {#each config.profiles as profile (profile.id)}
           <option value={profile.id}>{providers[profile.provider].label} · {profile.model} · {profile.server}</option>
         {/each}
       </select>
-      {#if profileId}<button class="button" onclick={() => editProfile('')} disabled={checking || disabled}>Добавить</button>{/if}
+      {#if profileId}<button class="button" onclick={() => editProfile('')} disabled={locked}>Добавить</button>{/if}
     </div>
     <form onsubmit={checkConnection}>
       <label for="model-provider">Тип сервера</label>
       <select id="model-provider" value={provider} onchange={(event) => changeProvider(event.currentTarget.value as Provider)}
-        disabled={checking || disabled}>
+        disabled={locked}>
         {#each Object.entries(providers) as [id, option] (id)}
           <option value={id}>{option.label}</option>
         {/each}
       </select>
       <div class="server-row">
         <div><label for="model-server">Адрес сервера</label>
-          <input id="model-server" type="url" bind:value={address} oninput={resetStatus} disabled={checking || disabled}
-            autocomplete="off" spellcheck="false" required /></div>
+          <input id="model-server" type="url" bind:value={address} oninput={changeAddress} disabled={locked}
+            aria-describedby="model-address-hint" autocomplete="off" spellcheck="false" required /></div>
         <div><label for="model-port">Порт</label>
-          <input id="model-port" inputmode="numeric" bind:value={port} oninput={resetStatus} disabled={checking || disabled}
-            autocomplete="off" maxlength="5" /></div>
+          <input id="model-port" inputmode="numeric" bind:value={port} oninput={() => { portEdited = true; resetStatus() }} disabled={locked}
+            aria-describedby="model-address-hint" autocomplete="off" maxlength="5" /></div>
       </div>
+      <p id="model-address-hint">
+        {#if provider === 'openAi'}Можно вставить URL из VS Code: базовый адрес или полный адрес с /v1/chat/completions.
+          ID модели выбирается после проверки. {/if}Отдельный порт необязателен. Если он уже указан в адресе, дублировать его не нужно.
+      </p>
       <label for="model-token">Ключ API (если нужен)</label>
-      <input id="model-token" type="password" bind:value={apiKey} oninput={resetStatus} disabled={checking || disabled} autocomplete="off" />
-      <p>Ключ хранится только до закрытия приложения.</p>
+      <input id="model-token" type="password" bind:value={apiKey} oninput={resetStatus} disabled={locked}
+        placeholder={savedKey ? 'Ключ сохранён. Введите новый для замены' : undefined}
+        aria-describedby="model-key-hint" autocomplete="off" spellcheck="false" />
+      <p id="model-key-hint">{editing?.needsKey && !editing.protectedKey ? 'Введите прежний ключ ещё раз, чтобы сохранить его. ' : ''}Windows шифрует ключ для вашей учётной записи при сохранении модели.</p>
+      {#if savedKey}
+        <div class="actions"><button class="button" type="button" onclick={forgetKey} disabled={locked}>Удалить сохранённый ключ</button></div>
+      {/if}
       <div class="actions">
-        <button class="button primary" type="submit" disabled={checking || disabled}>
+        <button class="button primary" type="submit" disabled={locked}>
           {checking ? 'Проверяю…' : 'Проверить подключение'}
         </button>
         {#if canUseSaved()}
@@ -189,10 +259,10 @@
     </form>
     {#if verification?.models.length}
       <label for="verified-model">Модель</label>
-      <select id="verified-model" bind:value={model} disabled={checking || disabled}>
+      <select id="verified-model" bind:value={model} disabled={locked}>
         {#each verification.models as name (name)}<option value={name}>{name}</option>{/each}
       </select>
-      <div class="actions"><button class="button primary" onclick={saveProfile} disabled={!model || disabled}>
+      <div class="actions"><button class="button primary" onclick={saveProfile} disabled={!model || locked}>
         Сохранить и выбрать модель
       </button></div>
     {/if}

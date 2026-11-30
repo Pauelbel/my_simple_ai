@@ -18,6 +18,10 @@
   overflow: auto;
   scrollbar-color: var(--selected) transparent;
 
+}
+
+.editor-shell, .message-markdown {
+  --crepe-font-code: "Cascadia Code", Consolas, "Liberation Mono", monospace;
   --note-heading: #eee;
   --note-text: var(--text);
   --note-muted: var(--muted);
@@ -45,7 +49,7 @@
   --syntax-property: #f6abbf;
 }
 
-.light .editor-shell {
+.light :is(.editor-shell, .message-markdown) {
   --note-heading: #17223c;
   --note-text: #2d3850;
   --note-muted: #54627a;
@@ -85,7 +89,6 @@
   --editor-control-radius: 6px;
   --crepe-font-default: system-ui, sans-serif;
   --crepe-font-title: var(--crepe-font-default);
-  --crepe-font-code: "Cascadia Code", Consolas, "Liberation Mono", monospace;
   --crepe-color-background: var(--surface-2);
   --crepe-color-on-background: var(--note-text);
   --crepe-color-surface: var(--raised);
@@ -120,7 +123,7 @@
 
 .editor-mount { container-type: inline-size; }
 
-.editor-shell .milkdown .ProseMirror :is(h1, h2, h3, h4, h5, h6) {
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) :is(h1, h2, h3, h4, h5, h6) {
   color: var(--note-heading);
   font-weight: 660;
   line-height: 1.25;
@@ -128,42 +131,43 @@
   letter-spacing: -.022em;
 }
 
-.editor-shell .milkdown .ProseMirror h1 { font-size: 2em; margin: 1.1em 0 .52em; }
-.editor-shell .milkdown .ProseMirror h2 { font-size: 1.48em; margin: 1.32em 0 .48em; }
-.editor-shell .milkdown .ProseMirror h3 { font-size: 1.19em; margin: 1.25em 0 .4em; }
-.editor-shell .milkdown .ProseMirror :is(h4, h5, h6) { font-size: 1em; margin: 1.08em 0 .35em; }
-.editor-shell .milkdown .ProseMirror :is(h5, h6) { color: var(--note-muted); }
-.editor-shell .milkdown .ProseMirror h6 { font-size: .9em; }
-.editor-shell .milkdown .ProseMirror > :is(h1, h2):nth-child(1 of :not(.ProseMirror-widget)) { margin-top: 0; }
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) h1 { font-size: 2em; margin: 1.1em 0 .52em; }
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) h2 { font-size: 1.48em; margin: 1.32em 0 .48em; }
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) h3 { font-size: 1.19em; margin: 1.25em 0 .4em; }
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) :is(h4, h5, h6) { font-size: 1em; margin: 1.08em 0 .35em; }
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) :is(h5, h6) { color: var(--note-muted); }
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) h6 { font-size: .9em; }
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) > :is(h1, h2, h3, h4, h5, h6):nth-child(1 of :not(.ProseMirror-widget)) { margin-top: 0; }
 
-.editor-shell .milkdown .ProseMirror p {
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) p {
   padding: 0;
   margin: 0 0 .78em;
   line-height: 1.68;
 }
 
-.editor-shell .milkdown .ProseMirror strong { font-weight: 700; color: var(--note-heading); }
-.editor-shell .milkdown .ProseMirror :is(a[href], a[href]:visited) {
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) strong { font-weight: 700; color: var(--note-heading); }
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) :is(a[href], a[href]:visited, .markdown-link) {
   color: var(--note-link);
   text-underline-offset: .2em;
   text-decoration-thickness: .065em;
   overflow-wrap: anywhere;
 }
-.editor-shell .milkdown .ProseMirror a[href]:hover { color: var(--note-link-hover); }
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) :is(a[href], .markdown-link):hover { color: var(--note-link-hover); }
 
-.editor-shell .milkdown .ProseMirror :not(pre) > code {
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) :not(pre) > code {
   display: inline;
   border: 1px solid var(--note-rule);
   border-radius: 5px;
   padding: .08em .3em;
   background: var(--note-tint);
   color: var(--note-inline-code);
+  font-family: var(--crepe-font-code);
   font-size: .85em;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
 
-.editor-shell .milkdown .ProseMirror blockquote {
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) blockquote {
   box-sizing: border-box;
   margin: 1em 0;
   padding: .7em 1em;
@@ -171,34 +175,34 @@
   border-inline-start: 3px solid var(--note-quote);
   background: var(--note-tint);
 }
-.editor-shell .milkdown .ProseMirror blockquote::before { display: none; }
-.editor-shell .milkdown .ProseMirror blockquote > :last-child { margin-bottom: 0; }
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) blockquote::before { display: none; }
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) blockquote > :last-child { margin-bottom: 0; }
 
-.editor-shell .milkdown .ProseMirror :is(ul, ol) { margin: .25em 0 .8em; }
-.editor-shell .milkdown .ProseMirror :is(ul, ol) :is(ul, ol) { margin: 0 0 .2em; }
-.editor-shell .milkdown .ProseMirror li p { margin: .16em 0; }
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) :is(ul, ol) { margin: .25em 0 .8em; }
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) :is(ul, ol) :is(ul, ol) { margin: 0 0 .2em; }
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) li p { margin: .16em 0; }
 .editor-shell .milkdown .milkdown-list-item-block li .label-wrapper { height: 1.8em; }
-.editor-shell .milkdown .ProseMirror hr { margin: 1.4em 0; background-color: var(--note-rule); }
-.editor-shell .milkdown .ProseMirror img { border-radius: 9px; }
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) hr { margin: 1.4em 0; background-color: var(--note-rule); }
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) img { border-radius: 9px; }
 
 .editor-shell .milkdown .milkdown-table-block { margin: 1.25em 0; }
 .editor-shell .milkdown .milkdown-table-block .table-wrapper { overflow-x: auto; }
-.editor-shell .milkdown .milkdown-table-block table.children {
+:is(.editor-shell .milkdown .milkdown-table-block table.children, .markdown-table table) {
   width: 100%;
   border-collapse: collapse;
   font-size: .9em;
 }
-.editor-shell .milkdown .milkdown-table-block :is(th, td) {
+:is(.editor-shell .milkdown .milkdown-table-block, .markdown-table) :is(th, td) {
   border-color: var(--note-rule);
   padding: 7px 11px;
   vertical-align: top;
 }
-.editor-shell .milkdown .milkdown-table-block th {
+:is(.editor-shell .milkdown .milkdown-table-block, .markdown-table) th {
   color: var(--note-heading);
   background: var(--note-tint);
   text-align: start;
 }
-.editor-shell .milkdown .milkdown-table-block tr:nth-child(odd) td { background: var(--note-table-row); }
+:is(.editor-shell .milkdown .milkdown-table-block, .markdown-table) tr:nth-child(odd) td { background: var(--note-table-row); }
 .editor-shell .milkdown .milkdown-table-block td p,
 .editor-shell .milkdown .milkdown-table-block th p { margin: 0; }
 
@@ -476,4 +480,39 @@
   padding: 0;
   border: 0;
   clip-path: inset(50%);
+}
+
+.message-markdown { color: var(--note-text); line-height: 1.65; overflow-wrap: anywhere; }
+.chat-content .transcript .message-markdown > :last-child { margin-bottom: 0; }
+.message-markdown :is(ul, ol) { padding-inline-start: 1.6em; }
+.message-markdown hr { border: 0; height: 1px; }
+.message-markdown .markdown-link {
+  display: inline;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  text-decoration-line: underline;
+  text-align: start;
+  cursor: pointer;
+}
+.message-markdown .markdown-code {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 1em 0;
+  padding: .8em 1em;
+  border: 1px solid var(--code-border);
+  border-radius: 8px;
+  background: var(--code-surface);
+  color: var(--code-text);
+  font: .9em/1.6 var(--crepe-font-code);
+  white-space: pre;
+  tab-size: 4;
+}
+.message-markdown code { font-family: var(--crepe-font-code); }
+.markdown-table { max-width: 100%; overflow-x: auto; margin: 1em 0; }
+.markdown-table :is(th, td) { border: 1px solid var(--note-rule); }
+.message-markdown :is(.markdown-code, .markdown-table, .markdown-link):focus-visible {
+  outline: 2px solid var(--note-link);
+  outline-offset: -2px;
 }

@@ -181,8 +181,18 @@ export function parseTableClipboard(schema: Schema, { html, text }: ClipboardTab
 
 export function pasteTable(view: EditorView, event: ClipboardEvent, table: ImportedTable) {
   if (isInTable(view.state)) {
-    const block = table.rowCount === 1 ? table.node.firstChild : table.node
-    return handlePaste(view, event, new Slice(Fragment.from(block), 0, 0))
+    const { top, bottom } = selectedRect(view.state)
+    const height = view.state.selection instanceof CellSelection ? bottom - top : table.rowCount
+    const { table_header_row, table_row, table_header, table_cell } = view.state.schema.nodes
+    const rows = Array.from({ length: height }, (_, index) => {
+      const source = table.node.child(index % table.rowCount)
+      const isHeader = top + index === 0
+      const cellType = isHeader ? table_header : table_cell
+      const cells: Node[] = []
+      source.forEach(cell => cells.push(cellType.createChecked(cell.attrs, cell.content)))
+      return (isHeader ? table_header_row : table_row).createChecked(null, cells)
+    })
+    return handlePaste(view, event, new Slice(Fragment.from(rows), 0, 0))
   }
   const { empty, $from } = view.state.selection
   const tr = closeHistory(view.state.tr)

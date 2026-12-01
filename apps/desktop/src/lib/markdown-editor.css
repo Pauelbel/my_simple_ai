@@ -124,7 +124,8 @@
 :is(.editor-shell .milkdown .ProseMirror, .message-markdown) :is(h4, h5, h6) { font-size: 1em; margin: 1.08em 0 .35em; }
 :is(.editor-shell .milkdown .ProseMirror, .message-markdown) :is(h5, h6) { color: var(--note-muted); }
 :is(.editor-shell .milkdown .ProseMirror, .message-markdown) h6 { font-size: .9em; }
-:is(.editor-shell .milkdown .ProseMirror, .message-markdown) > :is(h1, h2, h3, h4, h5, h6):nth-child(1 of :not(.ProseMirror-widget)) { margin-top: 0; }
+.editor-shell .milkdown .ProseMirror > .note-first-heading,
+.chat-content .message-markdown > :is(h1, h2, h3, h4, h5, h6):first-child { margin-top: 0; }
 
 :is(.editor-shell .milkdown .ProseMirror, .message-markdown) p {
   padding: 0;

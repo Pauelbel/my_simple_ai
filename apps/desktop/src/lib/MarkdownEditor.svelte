@@ -31,7 +31,7 @@
   ])
 
   const blockToRemove = new PluginKey<{ from: number; to: number } | null>('noteBlockToRemove')
-  const showPendingRemoval = prosePlugin(() => new Plugin({
+  const noteDecorations = prosePlugin(() => new Plugin({
     key: blockToRemove,
     state: {
       init: () => null,
@@ -40,9 +40,14 @@
     props: {
       decorations(state) {
         const block = blockToRemove.getState(state)
-        return block ? DecorationSet.create(state.doc, [
-          Decoration.node(block.from, block.to, { class: 'note-block-to-remove' }),
-        ]) : null
+        const first = state.doc.firstChild
+        const decorations: Decoration[] = []
+        if (block) decorations.push(Decoration.node(block.from, block.to, { class: 'note-block-to-remove' }))
+        // Floating editor controls can precede the heading in the DOM.
+        if (first?.type.name === 'heading') {
+          decorations.push(Decoration.node(0, first.nodeSize, { class: 'note-first-heading' }))
+        }
+        return DecorationSet.create(state.doc, decorations)
       },
     },
   }))
@@ -275,7 +280,7 @@
           })),
         ],
       })
-    crepe.editor.use(showPendingRemoval).use(showTableControls).config((ctx) => {
+    crepe.editor.use(noteDecorations).use(showTableControls).config((ctx) => {
       ctx.update(editorViewOptionsCtx, (options) => ({
         ...options,
         handleKeyDown: (view, event) => selectPreviousBlock(view, event)

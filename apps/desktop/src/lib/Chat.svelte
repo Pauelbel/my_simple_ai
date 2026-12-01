@@ -14,7 +14,7 @@
   import UserMessage from './UserMessage.svelte'
   import { conversationTitle, loadChatHistory, newConversation, parseChatHistory, saveChatHistory, type ChatMessage as Message } from './chat-history'
   import { commands, type BrowserSettings } from './browser-settings'
-  import { browserRunRequirements, browserSettingsForTask, requestsPageInspection, runChatTask, type StepResult, type Trace } from './chat-task'
+  import { browserRunRequirements, browserSettingsForTask, requestsPageInspection, requestsTestDraft, runChatTask, type StepResult, type Trace } from './chat-task'
   import { listSkills, readSkill, skillCatalog } from './skills'
   import type { ChatTemperature, ModelConfig, ModelSelection } from './model-config'
   import { shortModelName } from './model-label'
@@ -469,6 +469,7 @@
           const content = await runChatTask({
             browser: useBrowser ? { settings: browserSettingsForTask(settings, intent), step: execute } : undefined,
             inspectPage,
+            draftsTest: requestsTestDraft(intent),
             runRequirements,
             skills: catalog,
             loadSkill: readSkill,

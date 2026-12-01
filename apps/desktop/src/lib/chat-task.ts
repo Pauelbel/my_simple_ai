@@ -16,6 +16,7 @@ type Observation = { page?: PageSnapshot; error?: string }
 type TaskOptions = {
   browser?: { settings: BrowserSettings; step: (action: BrowserStep) => Promise<StepResult> }
   inspectPage?: boolean
+  draftsTest?: boolean
   runRequirements?: BrowserStep['kind'][]
   skills: RefSkill[]
   loadSkill: (id: string) => Promise<string>
@@ -98,10 +99,13 @@ export function requestsPageInspection(prompt: string) {
   return /(?:изучи|проверь|осмотри|найди|проанализируй)\p{L}*\s+(?:(?:этот|эту|видимый|видимую)\s+)?(?:блок\s+(?!кода)[\p{L}]+|страниц|сайт|вкладк|элемент|форм(?!ат)|поле|кнопк|ссылк)|(?:на (?:этой )?странице|на (?:этом )?сайте|в (?:этой )?вкладке)/iu.test(prompt)
 }
 
+export function requestsTestDraft(prompt: string) {
+  return /(?:напиши|составь|подготовь|сгенерируй)(?:те)?[^.!?\n]{0,80}(?:тест[-\s]кейс|автотест)/iu.test(prompt)
+}
+
 export function browserSettingsForTask(settings: BrowserSettings, prompt: string): BrowserSettings {
-  const draft = /(?:напиши|составь|подготовь|сгенерируй)(?:те)?[^.!?\n]{0,80}(?:тест[-\s]кейс|автотест)/iu.test(prompt)
   const requestsAction = /(?:^|[^\p{L}])(?:выполни|прогони|запусти|нажми|введи|выбери|заполни|перейди|открой)(?:те)?(?!\p{L})/iu.test(prompt)
-  if (!draft || requestsAction) return settings
+  if (!requestsTestDraft(prompt) || requestsAction) return settings
   const inspection: BrowserStep['kind'][] = ['read', 'find', 'scroll']
   return { ...settings, disabled: commands.filter(command => settings.disabled.includes(command.kind)
     || !inspection.includes(command.kind)).map(command => command.kind) }
@@ -222,7 +226,7 @@ export async function runChatTask(options: TaskOptions): Promise<string | undefi
       }
     }
     if ('answer' in next) {
-      if (/\b(?:from|import)\s+selenium\b/u.test(next.answer)) {
+      if (options.draftsTest && /\b(?:from|import)\s+selenium\b/u.test(next.answer)) {
         const unknown = [...next.answer.matchAll(/\bBy\.([A-Z][A-Z_0-9]+)\b/gu)]
           .map(match => match[1]).filter(name => !seleniumLocators.has(name))
         if (unknown.length) {

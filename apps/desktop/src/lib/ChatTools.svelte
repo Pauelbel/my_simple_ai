@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import Icon from './Icon.svelte'
+  import { shortModelName } from './model-label'
   import { chatTemperatures, providers, type ChatTemperature, type ModelConfig, type ModelSelection } from './model-config'
 
   let { config, selection, liveModels, temperature = $bindable(), changing = $bindable(false), onSave }: {
@@ -78,12 +79,12 @@
     {@const isModel = picker === 'model'}
     {@const label = isModel ? 'Модель' : 'Температура генерации'}
     {@const value = isModel
-      ? (selection?.model ?? (config.profiles.length ? 'Выберите модель' : 'Нет подключений')) + (unavailable ? ' · недоступна' : '')
+      ? (selection ? shortModelName(selection.model) : config.profiles.length ? 'Выберите модель' : 'Нет подключений') + (unavailable ? ' · недоступна' : '')
       : temperatureLabel}
     <div class="picker" class:temperature-picker={!isModel}>
       <button class="picker-trigger" type="button" aria-label={label + ' · ' + value}
         aria-haspopup="dialog" aria-expanded={open === picker} aria-controls={open === picker ? menuId : undefined}
-        title={label + ' · ' + value} disabled={isModel && changing}
+        title={label + ' · ' + (isModel && selection ? selection.model : value)} disabled={isModel && changing}
         onclick={event => open === picker ? closeMenu() : showMenu(picker, event.currentTarget)}
         onkeydown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); void showMenu(picker, event.currentTarget) } }}>
         <span>{value}</span>
@@ -101,7 +102,7 @@
                 {#each names as name}
                   <button type="button" class="option" aria-current={profile.id === selection?.id && name === selection.model ? 'true' : undefined}
                     disabled={profile.needsKey && !profile.protectedKey}
-                    onclick={() => void choose(profile.id, name)}>{name}</button>
+                    title={name} onclick={() => void choose(profile.id, name)}>{shortModelName(name)}</button>
                 {/each}
               </div>
             {/each}

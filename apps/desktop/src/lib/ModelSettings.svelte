@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core'
   import { untrack } from 'svelte'
+  import { shortModelName, shortServerName } from './model-label'
   import { providers, type ModelConfig, type ModelConnection, type ModelProfile, type Provider } from './model-config'
 
   let { config, onSave, busy = $bindable(false), disabled }: {
@@ -25,6 +26,7 @@
   const initialProvider = initial?.provider ?? 'llamaCpp'
   const initialAddress = splitAddress(initial?.server ?? providers[initialProvider].defaultUrl)
   let profileId = $state(initial?.id ?? '')
+  const editedProfile = $derived(config.profiles.find(item => item.id === profileId))
   let provider = $state<Provider>(initialProvider)
   let address = $state(initialAddress.address)
   let port = $state(initialAddress.port)
@@ -212,10 +214,11 @@
     <h2 id="models-title">Модели</h2>
     <div class="profiles">
       <label for="model-profile">Подключение</label>
-      <select id="model-profile" value={profileId} onchange={(event) => editProfile(event.currentTarget.value)} disabled={locked}>
+      <select id="model-profile" value={profileId} title={editedProfile ? `${editedProfile.model} · ${editedProfile.server}` : undefined}
+        onchange={(event) => editProfile(event.currentTarget.value)} disabled={locked}>
         <option value="">Новое подключение</option>
         {#each config.profiles as profile (profile.id)}
-          <option value={profile.id}>{providers[profile.provider].label} · {profile.model} · {profile.server}</option>
+          <option value={profile.id} title={`${profile.model} · ${profile.server}`}>{shortModelName(profile.model)} · {shortServerName(profile.server)}</option>
         {/each}
       </select>
       {#if profileId}<button class="button" onclick={() => editProfile('')} disabled={locked}>Добавить</button>{/if}
@@ -259,8 +262,8 @@
     </form>
     {#if verification?.models.length}
       <label for="verified-model">Модель</label>
-      <select id="verified-model" bind:value={model} disabled={locked}>
-        {#each verification.models as name (name)}<option value={name}>{name}</option>{/each}
+      <select id="verified-model" bind:value={model} title={model || undefined} disabled={locked}>
+        {#each verification.models as name (name)}<option value={name} title={name}>{shortModelName(name)}</option>{/each}
       </select>
       <div class="actions"><button class="button primary" onclick={saveProfile} disabled={!model || locked}>
         Сохранить и выбрать модель

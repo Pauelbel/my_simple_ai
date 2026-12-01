@@ -100,9 +100,7 @@
 }
 
 .editor-shell .milkdown .ProseMirror {
-  max-width: 824px;
   min-height: 60vh;
-  margin: 0 auto;
   padding: 18px clamp(16px, 3cqi, 26px) 36px;
   font-size: var(--note-font-size, 16px);
   line-height: 1.65;
@@ -251,7 +249,9 @@
 }
 
 .editor-shell .milkdown .milkdown-code-block .cm-scroller {
-  max-height: min(460px, 62vh);
+  min-height: 3em;
+  overflow: auto;
+  resize: vertical;
   font-family: var(--crepe-font-code);
   line-height: 1.6;
   scrollbar-color: var(--code-border) transparent;

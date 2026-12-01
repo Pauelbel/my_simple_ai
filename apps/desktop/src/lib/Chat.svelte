@@ -13,6 +13,7 @@
   import UserMessage from './UserMessage.svelte'
   import { asksAboutPage, conversationTitle, loadChatHistory, newConversation, parseChatHistory, saveChatHistory, type ChatMessage as Message } from './chat-history'
   import type { ChatTemperature, ModelConfig, ModelSelection } from './model-config'
+  import { shortModelName } from './model-label'
 
   let { active, browserOpen, browserPageOpen, browserTabId, selection, config, onSaveConfig, onOpenLink }: {
     active: boolean
@@ -507,8 +508,9 @@
     <div class="transcript-messages">
     {#key conversation.id}
     {#each messages as message, index (index)}
+      {@const modelId = scopeParts(message.modelScope)[3]}
       <article class:user={message.role === 'user'}>
-        <strong class="message-author">{message.role === 'user' ? 'Вы' : message.local ? 'Браузер' : scopeParts(message.modelScope)[3] || 'Модель'}</strong>
+        <strong class="message-author" title={message.role === 'assistant' && !message.local ? modelId : undefined}>{message.role === 'user' ? 'Вы' : message.local ? 'Браузер' : shortModelName(modelId || 'Модель')}</strong>
         {#if message.role === 'user'}<UserMessage content={message.content} />
         {:else if message.local}<div class="browser-result">{message.content}</div>
         {:else}<ChatMarkdown content={message.content} {onOpenLink} />{/if}

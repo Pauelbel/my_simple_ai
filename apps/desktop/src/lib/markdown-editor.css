@@ -101,7 +101,7 @@
 
 .editor-shell .milkdown .ProseMirror {
   min-height: 60vh;
-  padding: 18px clamp(16px, 3cqi, 26px) 36px;
+  padding: 18px clamp(16px, 3cqi, 26px) var(--editor-bottom-gutter, 36px);
   font-size: var(--note-font-size, 16px);
   line-height: 1.65;
   caret-color: var(--note-link);
@@ -174,6 +174,8 @@
 
 .editor-shell .milkdown .milkdown-table-block { margin: 1.25em 0; }
 .editor-shell .milkdown .milkdown-table-block .table-wrapper { overflow-x: auto; }
+.editor-shell .milkdown .milkdown-table-block [data-role="y-line-drag-handle"],
+.editor-shell .milkdown .milkdown-table-block [data-role="col-drag-handle"] .button-group button:last-child { display: none; }
 :is(.editor-shell .milkdown .milkdown-table-block table.children, .markdown-table table) {
   width: 100%;
   border-collapse: collapse;
@@ -309,6 +311,9 @@
 }
 .editor-shell .milkdown .top-bar-heading-button .top-bar-heading-label {
   min-width: 0;
+  inline-size: 88px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: var(--editor-control-font);
 }
 .editor-shell .milkdown .top-bar-heading-button .top-bar-chevron { width: 18px; }
@@ -448,7 +453,8 @@
 .editor-shell .milkdown :is(input, textarea):focus-visible { border-color: var(--text); outline: none; }
 
 .editor-feedback {
-  position: sticky;
+  position: absolute;
+  inset-inline: 0;
   bottom: 12px;
   z-index: 1001;
   width: fit-content;
@@ -463,7 +469,6 @@
   pointer-events: none;
 }
 .editor-feedback[role="status"]:not(.visible) {
-  position: absolute;
   width: 1px;
   height: 1px;
   padding: 0;

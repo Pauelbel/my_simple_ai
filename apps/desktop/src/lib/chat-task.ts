@@ -1,6 +1,7 @@
 import { commands, type BrowserSettings } from './browser-settings'
 import type { BrowserStep, Role, Target } from './browser-intent'
 import type { Skill } from './skills'
+import { pythonDraftIssue } from './python-draft'
 
 type Element = {
   id: string; role: Role; label: string; group?: string; testId?: string
@@ -29,10 +30,6 @@ type Decision =
   | { answer: string }
   | { skill: string }
   | { action: object }
-
-const seleniumLocators = new Set([
-  'ID', 'NAME', 'XPATH', 'CSS_SELECTOR', 'CLASS_NAME', 'TAG_NAME', 'LINK_TEXT', 'PARTIAL_LINK_TEXT',
-])
 
 function object(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value))
@@ -185,7 +182,7 @@ export async function runChatTask(options: TaskOptions): Promise<string | undefi
   let actions = 0
   let fix = ''
   let invalid = 0
-  let locatorRepairs = 0
+  let draftRepairs = 0
   let previous: string | undefined
   let observation: Observation = {}
   const budget = browser?.settings.budget ?? 0
@@ -197,7 +194,7 @@ export async function runChatTask(options: TaskOptions): Promise<string | undefi
   let inspectPage = Boolean(options.inspectPage && browser && !browser.settings.disabled.includes('read'))
   while (alive()) {
     const exhausted = Boolean(browser) && actions >= budget
-    const final = invalid >= 2 || locatorRepairs > 0
+    const final = invalid >= 2 || draftRepairs > 0
     const availableSkills = requested.size < 2 ? skills.filter(skill => !requested.has(skill.ref)) : []
     let next: Decision
     if (inspectPage) {
@@ -226,15 +223,14 @@ export async function runChatTask(options: TaskOptions): Promise<string | undefi
       }
     }
     if ('answer' in next) {
-      if (options.draftsTest && /\b(?:from|import)\s+selenium\b/u.test(next.answer)) {
-        const unknown = [...next.answer.matchAll(/\bBy\.([A-Z][A-Z_0-9]+)\b/gu)]
-          .map(match => match[1]).filter(name => !seleniumLocators.has(name))
-        if (unknown.length) {
-          fix = `В Selenium отсутствует: ${[...new Set(unknown)].map(name => 'By.' + name).join(', ')}. Используй By.ID для id или By.CSS_SELECTOR с готовой строкой css из снимка. Верни исправленный Python-код.`
-          if (locatorRepairs >= 2) throw new Error(fix)
-          locatorRepairs++
-          continue
-        }
+      const draftIssue = options.draftsTest ? await pythonDraftIssue(next.answer) : undefined
+      if (!alive()) return
+      if (draftIssue) {
+        fix = draftIssue + ' Исправь предыдущий ответ и верни его целиком.'
+        if (draftRepairs >= 2) throw new Error(draftIssue)
+        previous = JSON.stringify({ kind: 'answer', text: next.answer })
+        draftRepairs++
+        continue
       }
       if (!runRequirements || (observation.page && !observation.error && !outstanding.length)) return next.answer
       const missing = outstanding.map(kind => commands.find(command => command.kind === kind)!.label)

@@ -13,13 +13,18 @@
   import { table } from '@milkdown/crepe/feature/table'
   import { toolbar } from '@milkdown/crepe/feature/toolbar'
   import { topBar } from '@milkdown/crepe/feature/top-bar'
-  import { editorViewOptionsCtx } from '@milkdown/kit/core'
+  import { editorViewCtx, editorViewOptionsCtx, parserCtx, serializerCtx } from '@milkdown/kit/core'
   import { Plugin, PluginKey, TextSelection } from '@milkdown/kit/prose/state'
+  import { CellSelection, isInTable, selectedRect } from '@milkdown/kit/prose/tables'
   import { Decoration, DecorationSet, type EditorView } from '@milkdown/kit/prose/view'
   import { $prose as prosePlugin } from '@milkdown/kit/utils'
   import './markdown-editor.css'
   import { codeHighlight } from './code-highlight'
   import { labelEditorControls, labelTopBarIcon } from './editor-labels'
+  import {
+    copyableTable, insertTableColumns, parseTableClipboard, pasteTable, pasteTableBelow,
+    readTableClipboard, removeTableColumns, selectTableColumn, tableClipboardHtml, tableSelection, writeTableClipboard, type TableSelection,
+  } from './note-tables'
 
   const removableBlocks = new Set([
     'blockquote', 'code_block', 'bullet_list', 'ordered_list', 'table', 'image-block', 'hr',
@@ -95,6 +100,66 @@
   let notice = $state('')
   let failed = $state(false)
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
+  let selectedColumns = $state<TableSelection>()
+  let columnCount = $state<number | undefined>(1)
+  let clipboardBusy = $state(false)
+  const columnCountValid = $derived(Number.isInteger(columnCount) && columnCount! >= 1 && columnCount! <= 100)
+
+  const showTableControls = prosePlugin(() => new Plugin({
+    view(view) {
+      selectedColumns = tableSelection(view)
+      return {
+        update(view, previous) {
+          if (previous.doc !== view.state.doc || !previous.selection.eq(view.state.selection)) {
+            selectedColumns = tableSelection(view)
+          }
+        },
+      }
+    },
+  }))
+
+  function withView(action: (view: EditorView) => void) {
+    editor?.editor.action(ctx => action(ctx.get(editorViewCtx)))
+  }
+
+  async function copyTable(selected: boolean) {
+    if (!editor || clipboardBusy) return
+    clipboardBusy = true
+    try {
+      const data = editor.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        const table = copyableTable(view, selected)
+        if (!table) return
+        const markdown = ctx.get(serializerCtx)(view.state.schema.topNodeType.create(null, table))
+        return { table, markdown }
+      })
+      if (!data) return
+      await writeTableClipboard(data.table, data.markdown)
+      if (editor) showNotice(selected ? 'Столбцы скопированы' : 'Таблица скопирована')
+    } catch { if (editor) showNotice('Не удалось скопировать таблицу') }
+    finally { clipboardBusy = false }
+  }
+
+  async function insertFromClipboard() {
+    if (!editor || clipboardBusy) return
+    const data = editor.editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx)
+      if (!isInTable(view.state)) return
+      const { table, tableStart } = selectedRect(view.state)
+      return { view, table, at: tableStart - 1, parser: ctx.get(parserCtx) }
+    })
+    if (!data) return
+    clipboardBusy = true
+    try {
+      const clipboard = await readTableClipboard()
+      if (data.view.isDestroyed) return
+      const table = parseTableClipboard(data.view.state.schema, clipboard, data.parser, true)
+      if (!table) { showNotice('В буфере обмена нет таблицы'); return }
+      if (pasteTableBelow(data.view, data.at, data.table, table.node)) showNotice('Таблица вставлена ниже')
+      else showNotice('Таблица изменилась. Выберите место и повторите вставку.')
+    } catch { if (!data.view.isDestroyed) showNotice('Буфер обмена недоступен. Вставьте таблицу через Ctrl+V.') }
+    finally { clipboardBusy = false }
+  }
 
   export function readMarkdown(): string | undefined {
     if (!editor) return undefined
@@ -210,13 +275,39 @@
           })),
         ],
       })
-    crepe.editor.use(showPendingRemoval).config((ctx) => {
+    crepe.editor.use(showPendingRemoval).use(showTableControls).config((ctx) => {
       ctx.update(editorViewOptionsCtx, (options) => ({
         ...options,
         handleKeyDown: (view, event) => selectPreviousBlock(view, event)
           || options.handleKeyDown?.(view, event) || false,
+        handlePaste(view, event, slice) {
+          const clipboard = event.clipboardData
+          if (clipboard && !(event.target instanceof Element && event.target.closest('.cm-editor'))) {
+            try {
+              const table = parseTableClipboard(view.state.schema, {
+                html: clipboard.getData('text/html'), text: clipboard.getData('text/plain'),
+              }, ctx.get(parserCtx))
+              if (table && pasteTable(view, event, table)) return true
+            } catch { /* Let the editor process clipboard input it could not import as a table. */ }
+          }
+          return options.handlePaste?.(view, event, slice) ?? false
+        },
         handleDOMEvents: {
           ...options.handleDOMEvents,
+          copy(view, event) {
+            const selection = view.state.selection
+            if (event.clipboardData && selection instanceof CellSelection && selection.isColSelection()) {
+              const table = copyableTable(view, true)
+              if (table) {
+                const markdown = ctx.get(serializerCtx)(view.state.schema.topNodeType.create(null, table))
+                event.clipboardData.setData('text/html', tableClipboardHtml(table))
+                event.clipboardData.setData('text/plain', markdown)
+                event.preventDefault()
+                return true
+              }
+            }
+            return options.handleDOMEvents?.copy?.(view, event) ?? false
+          },
           pointerdown(view, event) {
             clearPendingRemoval(view)
             return options.handleDOMEvents?.pointerdown?.(view, event) ?? false
@@ -254,8 +345,65 @@
   })
 </script>
 
-<div class="editor-shell" bind:this={shell} style:--note-font-size={`${fontSize}px`}>
-  <div class="editor-mount" bind:this={root}></div>
+<div class="editor-frame">
+  <div class="editor-shell" bind:this={shell} style:--note-font-size={`${fontSize}px`}>
+    <div class="editor-mount" bind:this={root}></div>
+  </div>
   {#if failed}<div class="editor-feedback" role="alert">Не удалось открыть редактор заметки.</div>{/if}
   <div class="editor-feedback" class:visible={notice} role="status">{notice}</div>
+  {#if selectedColumns}
+    <section class="table-tools" aria-label="Действия с таблицей">
+      <div class="column-picker" role="group" aria-label="Столбцы. Shift и нажатие выбирают диапазон">
+        <span>Столбцы</span>
+        {#each Array.from({length: selectedColumns.width}, (_, index) => index) as index (index)}
+          <button type="button" class="button" class:primary={index >= selectedColumns.from && index <= selectedColumns.to}
+            aria-pressed={index >= selectedColumns.from && index <= selectedColumns.to}
+            title="Удерживайте Shift для выбора диапазона" aria-label={`Столбец ${index + 1}`}
+            onclick={(event) => withView(view => {
+              selectTableColumn(view, index, event.shiftKey)
+              if (event.detail) view.focus()
+            })}>{index + 1}</button>
+        {/each}
+      </div>
+      <div class="table-actions">
+        <label>Добавить <input type="number" min="1" max="100" step="1" aria-label="Количество новых столбцов" bind:value={columnCount} /></label>
+        <button type="button" class="button" disabled={!columnCountValid} onclick={() => withView(view => insertTableColumns(view, 'left', columnCount!))}>Слева</button>
+        <button type="button" class="button" disabled={!columnCountValid} onclick={() => withView(view => insertTableColumns(view, 'right', columnCount!))}>Справа</button>
+        <button type="button" class="button" disabled={selectedColumns.to - selectedColumns.from + 1 === selectedColumns.width}
+          title={selectedColumns.to - selectedColumns.from + 1 === selectedColumns.width ? 'Оставьте хотя бы один столбец' : undefined}
+          onclick={() => withView(removeTableColumns)}>Удалить выбранные</button>
+        <button type="button" class="button" disabled={clipboardBusy} onclick={() => copyTable(false)}>Копировать таблицу</button>
+        <button type="button" class="button" disabled={clipboardBusy} onclick={() => copyTable(true)}>Копировать столбцы</button>
+        <button type="button" class="button" disabled={clipboardBusy} onclick={insertFromClipboard}>Вставить таблицу ниже</button>
+      </div>
+    </section>
+  {/if}
 </div>
+
+<style>
+  .editor-frame {
+    --table-controls-space: 112px;
+    position: relative; isolation: isolate; height: 100%; min-width: 0; min-height: 0;
+    display: flex; flex-direction: column;
+  }
+  .editor-shell { flex: 1 1 0; scrollbar-gutter: stable; }
+  .editor-frame:has(:global(.milkdown-table-block)) .editor-shell {
+    --editor-bottom-gutter: calc(36px + var(--table-controls-space));
+    scroll-padding-bottom: var(--table-controls-space);
+  }
+  .editor-frame:has(.table-tools) .editor-feedback.visible { bottom: calc(min(var(--table-controls-space), 42%) + 8px); }
+  .table-tools {
+    position: absolute; z-index: 20; inset: auto 0 0;
+    display: grid; grid-template-rows: auto minmax(0, 1fr);
+    max-height: min(var(--table-controls-space), 42%);
+    gap: 5px; padding: 6px 8px; border-top: 1px solid var(--border);
+    background: var(--surface-2); font-size: 12px;
+  }
+  .column-picker, .table-actions { display: flex; align-items: center; gap: 5px; }
+  .column-picker { overflow-x: auto; padding-bottom: 2px; }
+  .column-picker > * { flex: none; }
+  .column-picker button { min-width: 26px; justify-content: center; }
+  .table-actions { flex-wrap: wrap; align-content: start; overflow: auto; }
+  .table-actions label { display: flex; align-items: center; gap: 4px; }
+  .table-actions input { width: 3.75rem; min-height: 24px; padding: 2px 4px; color: inherit; background: var(--raised); border: 1px solid var(--field-border); border-radius: 4px; }
+</style>

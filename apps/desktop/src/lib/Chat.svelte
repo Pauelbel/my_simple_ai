@@ -14,7 +14,7 @@
   import UserMessage from './UserMessage.svelte'
   import { conversationTitle, loadChatHistory, newConversation, parseChatHistory, saveChatHistory, type ChatMessage as Message } from './chat-history'
   import { commands, type BrowserSettings } from './browser-settings'
-  import { browserRunRequirements, requestsPageInspection, runChatTask, type StepResult, type Trace } from './chat-task'
+  import { browserRunRequirements, browserSettingsForTask, requestsPageInspection, runChatTask, type StepResult, type Trace } from './chat-task'
   import { listSkills, readSkill, skillCatalog } from './skills'
   import type { ChatTemperature, ModelConfig, ModelSelection } from './model-config'
   import { shortModelName } from './model-label'
@@ -467,7 +467,7 @@
         if (useBrowser || catalog.length || runRequirements) {
           let usage: TokenUsage | null = null
           const content = await runChatTask({
-            browser: useBrowser ? { settings, step: execute } : undefined,
+            browser: useBrowser ? { settings: browserSettingsForTask(settings, intent), step: execute } : undefined,
             inspectPage,
             runRequirements,
             skills: catalog,

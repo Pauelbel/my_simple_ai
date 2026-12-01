@@ -1,5 +1,6 @@
 export type Role = 'button' | 'link' | 'control' | 'field' | 'select' | 'text'
-export type Target = { role: Role; label?: string }
+type Locator = { by: 'htmlId' | 'testId' | 'name'; value: string }
+export type Target = { role: Role; label?: string; id?: string; locator?: Locator }
 export type BrowserStep =
   | { kind: 'find' | 'highlight' | 'click'; target: Target }
   | { kind: 'fill' | 'select'; target: Target; value: string }
@@ -46,6 +47,7 @@ function parseStep(source: string): BrowserStep | null {
   const text = source.replace(lead, '').trim()
   const values = [...text.matchAll(quote)].map(match => match.slice(1).find(part => part !== undefined) ?? '')
   const outside = text.replace(quote, ' ')
+  if (/(?:^|\s)(?:проверь|убедись|ожидается|сравни|напиши|изучи|опиши|расскажи|ответь|сообщи|почему|объясни|дай|перескажи|составь|сгенерируй|проанализируй)(?:\s|$)/iu.test(outside)) return null
   const [first, second] = values
   if (/^(?:сними|убери|очисти)(?:те)?\s+подсветку(?:\s|[.!?]|$)/iu.test(text)) return { kind: 'clear' }
   if (/^прокрути(?:те)?(?:\s|$)/iu.test(text)) {
@@ -55,7 +57,7 @@ function parseStep(source: string): BrowserStep | null {
       : /(?:вниз|ниже)/iu.test(outside) ? 'down' : null
     return direction ? { kind: 'scroll', direction } : null
   }
-  if (/^прочитай(?:те)?(?:\s|$)/iu.test(text)) return { kind: 'read' }
+  if (/^прочитай(?:те)?\s+/iu.test(text) && isBrowserRequest(text)) return { kind: 'read' }
   if (/^(?:выдели|подсвети|пометь|найди)(?:те)?(?:\s|$)/iu.test(text)) {
     const kind = /^найди/iu.test(text) ? 'find' : 'highlight'
     const role = targetRole(outside, 'text')
@@ -87,7 +89,7 @@ function parseStep(source: string): BrowserStep | null {
 
 export function parseBrowserSteps(text: string): BrowserStep[] | null {
   const parts = splitSteps(text)
-  if (!parts.length || parts.length > 8) return null
+  if (!parts.length) return null
   const steps = parts.map(parseStep)
   return steps.every(step => step !== null) ? steps : null
 }

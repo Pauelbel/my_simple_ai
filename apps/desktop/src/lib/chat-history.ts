@@ -1,12 +1,13 @@
 import { restoreImages, type ChatImage } from './chat-images'
+import type { Trace } from './chat-task'
 
-export type ChatMessage = { role: 'user' | 'assistant'; content: string; local?: true; modelScope?: string; interrupted?: true; images?: ChatImage[] }
-export type Conversation = { id: string; messages: ChatMessage[]; draft: string; pageTopic: boolean; draftImages?: ChatImage[] }
+export type ChatMessage = { role: 'user' | 'assistant'; content: string; local?: true; modelScope?: string; interrupted?: true; images?: ChatImage[]; trace?: Trace[] }
+export type Conversation = { id: string; messages: ChatMessage[]; draft: string; draftImages?: ChatImage[] }
 export type ChatGroup = { selectedId: string; chats: Conversation[] }
 const storageKey = 'my-simple-ai-conversations-v1'
 
 export function newConversation(): Conversation {
-  return { id: crypto.randomUUID(), messages: [], draft: '', pageTopic: false }
+  return { id: crypto.randomUUID(), messages: [], draft: '' }
 }
 
 function isMessage(value: unknown): value is ChatMessage {
@@ -32,9 +33,10 @@ export function parseChatHistory(data: unknown): ChatGroup | undefined {
       if (!Array.isArray(group?.chats)) return []
       const chats = group.chats.filter(chat => chat && typeof chat.id === 'string'
         && typeof chat.draft === 'string' && Array.isArray(chat.messages)).map(chat => ({
-        id: chat.id, draft: chat.draft, draftImages: restoreImages(chat.draftImages), pageTopic: chat.pageTopic === true,
+        id: chat.id, draft: chat.draft, draftImages: restoreImages(chat.draftImages),
         messages: chat.messages.filter(isMessage).map(message => ({
           ...message, images: message.role === 'user' ? restoreImages(message.images) : undefined,
+          trace: Array.isArray(message.trace) ? message.trace.filter(step => step && typeof step.label === 'string' && typeof step.result === 'string').slice(0, 40) : undefined,
           modelScope: key === 'all' || message.local ? message.modelScope : key,
         })),
       }))
@@ -64,17 +66,6 @@ export function saveChatHistory(history: ChatGroup | undefined): boolean {
       return true
     } catch { return false }
   }
-}
-
-export function asksAboutPage(prompt: string, previousTurnUsedPage: boolean): boolean {
-  const words = prompt.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
-  const pageWords = /^(?:страниц[а-яё]*|сайт[а-яё]*|вкладк[а-яё]*|браузер[а-яё]*|вебстраниц[а-яё]*|здесь|тут|здешн[а-яё]*)$/u
-  if (words.some(word => pageWords.test(word))) return true
-  const text = words.join(' ')
-  if (/\b(?:on this page|on this site|in this tab|what is here)\b/u.test(text)) return true
-  if (/(?:^| )(?:на экране|этой статьи|эту статью|этого текста|видимый текст|видимые кнопки|открытой статьи|перескажи статью|суммируй статью|о ч[её]м (?:эта )?статья)(?: |$)/u.test(text)) return true
-  return previousTurnUsedPage
-    && /^(?:а(?: |$)|и(?: |$)|ещ[её] |теперь |уточни(?: |$)|продолжи(?: |$)|подробнее(?: |$)|где |почему |кто |когда |что (?:дальше|там|ещ[её]|получилось|изменилось)|перескажи |сократи |выдели |and |what about |tell me more)/u.test(text)
 }
 
 export function conversationTitle(chat: Conversation, index: number): string {

@@ -12,6 +12,7 @@ mod chat;
 mod chat_images;
 #[cfg(windows)]
 mod model_key;
+mod skills;
 mod updates;
 
 struct AppState {
@@ -571,6 +572,9 @@ pub fn run() {
                 chat::protect_model_key,
                 load_app_data,
                 save_app_data,
+                skills::list_skills,
+                skills::read_skill,
+                skills::save_skill,
                 #[cfg(windows)]
                 browser::browser_layout,
                 #[cfg(windows)]
@@ -580,9 +584,11 @@ pub fn run() {
                 #[cfg(windows)]
                 browser::browser_action,
                 #[cfg(windows)]
-                browser::page::browser_snapshot,
-                #[cfg(windows)]
                 browser::page::browser_step,
+                #[cfg(windows)]
+                browser::settings::load_browser_settings,
+                #[cfg(windows)]
+                browser::settings::save_browser_settings,
             ];
             handle(invoke)
         })

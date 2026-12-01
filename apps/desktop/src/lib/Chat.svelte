@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Channel, invoke } from '@tauri-apps/api/core'
   import { onDestroy, onMount, tick, untrack } from 'svelte'
+  import { on } from 'svelte/events'
   import { isBrowserRequest, parseBrowserSteps, type BrowserStep } from './browser-intent'
   import DeleteDialog from './DeleteDialog.svelte'
   import ChatMarkdown from './ChatMarkdown.svelte'
@@ -11,22 +12,24 @@
   import { attachImage, maxImages, type ChatImage } from './chat-images'
   import Icon from './Icon.svelte'
   import UserMessage from './UserMessage.svelte'
-  import { asksAboutPage, conversationTitle, loadChatHistory, newConversation, parseChatHistory, saveChatHistory, type ChatMessage as Message } from './chat-history'
+  import { conversationTitle, loadChatHistory, newConversation, parseChatHistory, saveChatHistory, type ChatMessage as Message } from './chat-history'
+  import { commands, type BrowserSettings } from './browser-settings'
+  import { browserRunRequirements, requestsPageInspection, runChatTask, type StepResult, type Trace } from './chat-task'
+  import { listSkills, readSkill, skillCatalog } from './skills'
   import type { ChatTemperature, ModelConfig, ModelSelection } from './model-config'
   import { shortModelName } from './model-label'
 
-  let { active, browserOpen, browserPageOpen, browserTabId, selection, config, onSaveConfig, onOpenLink }: {
+  let { active, browserOpen, browserPageOpen, browserTabId, browserSettings, selection, config, onSaveConfig, onOpenLink }: {
     active: boolean
     browserOpen: boolean
     browserPageOpen: boolean
     browserTabId: string
+    browserSettings: BrowserSettings
     selection: ModelSelection | null
     config: ModelConfig
     onSaveConfig: (next: ModelConfig) => Promise<void>
     onOpenLink?: (url: string) => boolean
   } = $props()
-  type PageSnapshot = { url: string; title: string; text: string; buttons: string[] }
-  type StepResult = { count: number; names: string[]; state: PageSnapshot | null }
   type TokenUsage = { input: number | null; output: number | null }
   type ModelReply = { message: Message; usage: TokenUsage | null }
 
@@ -57,7 +60,8 @@
   let conversation = $derived(group?.chats.find(chat => chat.id === group?.selectedId))
   type LiveRequest = {
     token: string; question: Message; stage: string; text: string
-    started: number; updated: number; modelStarted: boolean; expanded: boolean
+    started: number; updated: number; modelRequest?: string; expanded: boolean
+    tab?: string; runningAction?: string; trace: Trace[]
   }
   type ModelProgress = { kind: 'waiting' | 'receiving' | 'activity' } | { kind: 'delta'; text: string }
   let pending = $state<Record<string, LiveRequest>>({})
@@ -82,12 +86,16 @@
   let deleteDialog = $state<ReturnType<typeof DeleteDialog>>()
   let deleteTarget: string | undefined
   let transcript = $state<HTMLDivElement>()
+  let chatContent: HTMLDivElement
+  let textZoom = $state(0)
   let livePreview = $state<HTMLDivElement>()
   let composer = $state<HTMLTextAreaElement>()
   let adding = $state<Record<string, boolean>>({})
   const discarded = new Set<string>()
   let draftImages = $derived(conversation?.draftImages ?? [])
-  let localIntent = $derived(!draftImages.length && isBrowserRequest(draft.trim()))
+  let quickRequest = $derived(!draftImages.length && isBrowserRequest(draft.trim()))
+  let localSteps = $derived(quickRequest ? parseBrowserSteps(draft.trim()) : null)
+  let localIntent = $derived(Boolean(localSteps) || (!selection && quickRequest))
   let canSend = $derived((draft.trim() || draftImages.length) && !sending && !modelChanging && conversation && !adding[conversation.id] && (localIntent || selection !== null))
 
   let estimated = $derived(
@@ -103,12 +111,19 @@
   })
 
   onMount(() => {
+    const stopWheelListener = on(chatContent, 'wheel', (event) => {
+      if (!event.ctrlKey || event.altKey || event.metaKey || event.deltaY === 0) return
+      event.preventDefault()
+      textZoom = Math.min(18, Math.max(-4, textZoom + (event.deltaY < 0 ? 2 : -2)))
+    }, { passive: false, capture: true })
+
     void invoke<unknown>('load_app_data', { kind: 'chatHistory' }).then(data => {
       const saved = parseChatHistory(data)
       if (saved) group = saved
       else if (data !== null) throw new Error('Invalid chat history')
       historyDiskWritable = true
     }).catch(() => { historyDiskFailed = true }).finally(() => { historyReady = true })
+    return stopWheelListener
   })
 
   $effect(() => {
@@ -234,38 +249,45 @@
 
   let browserEpoch = 0
   $effect(() => {
-    void browserTabId
-    void browserOpen
+    const tab = browserOpen ? browserTabId : ''
     browserEpoch += 1
+    untrack(() => {
+      for (const [id, live] of Object.entries(pending)) {
+        if (live.tab && live.tab !== tab) stop(id, 'Активная вкладка изменилась.')
+      }
+    })
   })
 
-  async function runBrowserSteps(id: string, token: string, tabId: string, epoch: number, steps: BrowserStep[]) {
+  async function runBrowserSteps(id: string, token: string, steps: BrowserStep[], settings: BrowserSettings, execute: (action: BrowserStep) => Promise<StepResult>) {
     const lines: string[] = []
-    const sameTab = () => browserOpen && browserTabId === tabId && browserEpoch === epoch
     for (const [index, action] of steps.entries()) {
-      if (pending[id]?.token !== token) break
-      if (!sameTab()) {
-        lines.push('Сценарий остановлен: активная вкладка изменилась.')
-        break
-      }
+      const live = pending[id]
+      if (live?.token !== token) break
+      const label = commands.find(command => command.kind === action.kind)!.label
       try {
-        const labels = { find: 'поиск', highlight: 'подсветка', click: 'нажатие', fill: 'ввод текста', select: 'выбор варианта', scroll: 'прокрутка', read: 'чтение', clear: 'снятие подсветки' }
-        pending[id].stage = `Браузер · шаг ${index + 1} из ${steps.length} · ${labels[action.kind]}`
-        pending[id].updated = Date.now()
-        const result = await invoke<StepResult>('browser_step', { tabId, action })
+        if (index >= settings.budget) {
+          const reason = `Лимит действий исчерпан (${settings.budget}). Остальные шаги не выполнены.`
+          live.trace.push({ label: 'Лимит', result: reason })
+          lines.push(reason)
+          break
+        }
+        live.stage = `Браузер · шаг ${index + 1} из ${steps.length} · ${label}`
+        live.updated = Date.now()
+        const result = await execute(action)
         if (pending[id]?.token !== token) break
         const summary = summarizeStep(action, result)
         lines.push(steps.length > 1 ? `${index + 1}. ${summary}` : summary)
-        pending[id].text = lines.join('\n')
-        if (!sameTab()) {
-          lines.push('Сценарий остановлен: активная вкладка изменилась.')
-          break
-        }
+        live.trace.push({ label, result: summary })
+        live.text = lines.join('\n')
         if (!result.state && action.kind !== 'clear' && action.kind !== 'scroll') {
-          lines.push('Состояние страницы пока недоступно.')
+          const reason = 'Состояние страницы пока недоступно.'
+          live.trace.push({ label: 'Остановка', result: reason })
+          lines.push(reason)
           break
         }
       } catch (error) {
+        if (pending[id]?.token !== token) break
+        live.trace.push({ label, result: String(error) })
         lines.push(`Остановка на шаге ${index + 1}. ${String(error)}`)
         break
       }
@@ -305,18 +327,21 @@
   }
 
   function retainPartial(chat: typeof conversation, live: LiveRequest) {
-    if (!chat || !live.text) return
+    if (!chat || (!live.text && !live.trace.length)) return
     chat.messages = [...chat.messages, { ...live.question, interrupted: true },
-      { role: 'assistant', content: live.text, local: live.question.local, modelScope: live.question.modelScope, interrupted: true }]
+      { role: 'assistant', content: live.text, local: live.question.local, modelScope: live.question.modelScope, interrupted: true,
+        trace: live.trace.length ? [...live.trace] : undefined }]
   }
 
-  function stop(id: string) {
+  function stop(id: string, reason = 'Запрос остановлен.') {
     const live = pending[id]
     if (!live) return
     delete pending[id]
+    if (live.tab || live.trace.length) live.trace.push({ label: 'Остановка',
+      result: live.runningAction ? `${reason} Результат начатого действия «${live.runningAction}» не подтверждён.` : reason })
     retainPartial(group?.chats.find(chat => chat.id === id), live)
-    errors[id] = live.question.local ? 'Сценарий остановлен. Уже начатый шаг мог выполниться.' : 'Запрос остановлен. Можно изменить сообщение и отправить снова.'
-    if (live.modelStarted) void cancelNative(live.token).catch(() => {
+    errors[id] = reason
+    if (live.modelRequest) void cancelNative(live.modelRequest).catch(() => {
       if (!pending[id] && errors[id]) errors[id] = 'Приём ответа остановлен. Сервер не подтвердил отмену запроса.'
     })
     void tick().then(() => { if (conversation?.id === id) composer?.focus() })
@@ -324,7 +349,7 @@
 
   onDestroy(() => {
     for (const live of Object.values(pending)) {
-      if (live.modelStarted) void cancelNative(live.token).catch(() => {})
+      if (live.modelRequest) void cancelNative(live.modelRequest).catch(() => {})
     }
     pending = {}
   })
@@ -341,14 +366,17 @@
     const tab = browserTabId
     const epoch = browserEpoch
     const hasPage = browserOpen && browserPageOpen && Boolean(tab)
-    const readPage = !local && hasPage && asksAboutPage(intent, chat.pageTopic)
+    const settings = $state.snapshot(browserSettings)
+    const useBrowser = hasPage && (local || commands.some(command => !settings.disabled.includes(command.kind)))
+    const inspectPage = requestsPageInspection(intent)
+    const runRequirements = hasPage || inspectPage ? browserRunRequirements(intent) : undefined
     if (local && !hasPage) {
       errors[id] = 'Откройте страницу в панели браузера.'
       return
     }
-    const steps = local ? parseBrowserSteps(intent) : null
+    const steps = localSteps
     if (local && !steps) {
-      errors[id] = 'Уточните действие и подписи элементов. Например, «Нажми ссылку „Каталог“, затем найди кнопку „Фильтр“». До 8 шагов.'
+      errors[id] = 'Уточните действие и подписи элементов или выберите модель для разбора сценария.'
       return
     }
     const currentSelection = selection
@@ -359,45 +387,104 @@
     const request = [...chat.messages, question]
     const token = crypto.randomUUID()
     const started = Date.now()
-    pending[id] = { token, question, text: '', stage: readPage ? 'Читаю страницу' : 'Отправляю запрос', started, updated: started, modelStarted: false, expanded: false }
+    pending[id] = { token, question, text: '', stage: 'Готовлю запрос', started, updated: started, expanded: false,
+      tab: useBrowser ? tab : undefined, trace: [] }
     const current = () => pending[id]?.token === token
+    const sameTab = () => browserOpen && browserTabId === tab && browserEpoch === epoch
+    const checkTab = () => {
+      if (!current() || !sameTab()) throw new Error('Активная вкладка изменилась.')
+    }
+    const execute = async (action: BrowserStep) => {
+      checkTab()
+      if (browserSettings.disabled.includes(action.kind)) throw new Error('Команда выключена в настройках «Чат и браузер».')
+      const live = pending[id]
+      live.runningAction = commands.find(command => command.kind === action.kind)!.label
+      if (!local) live.stage = 'Браузер · ' + live.runningAction
+      live.updated = Date.now()
+      try {
+        return await invoke<StepResult>('browser_step', { tabId: tab, action })
+      } finally {
+        live.runningAction = undefined
+      }
+    }
     delete errors[id]
     void scrollToEnd()
     try {
       let result: ModelReply
-      let usedPage = false
       if (steps) {
-        const content = await runBrowserSteps(id, token, tab, epoch, steps)
+        const content = await runBrowserSteps(id, token, steps, settings, execute)
         result = { message: { role: 'assistant', content, local: true }, usage: null }
       } else if (currentSelection) {
         const { connection, model } = currentSelection
-        const page = readPage ? await invoke<PageSnapshot>('browser_snapshot', { tabId: tab }) : undefined
-        if (!current()) return
-        usedPage = Boolean(page)
         const context = request.filter(message => forConnection(message, currentSelection)).map(message => ({
           role: message.role, content: message.content, images: message.images?.map(image => image.id),
         }))
-        const progress = new Channel<ModelProgress>()
-        progress.onmessage = (event) => {
-          if (!current()) {
-            if (event.kind === 'waiting') void cancelNative(token).catch(() => {})
-            return
-          }
+        const ask = async (system?: string, observation?: string, previous?: string) => {
+          const modelRequest = crypto.randomUUID()
           const live = pending[id]
-          live.updated = Date.now()
-          if (event.kind === 'waiting') live.stage = 'Жду ответа сервера'
-          else if (event.kind === 'receiving') live.stage = 'Сервер ответил, жду текст'
-          else if (event.kind === 'activity' && !live.text) live.stage = 'Получаю данные от модели, жду текст'
-          else if (event.kind === 'delta') {
-            const preview = active && conversation?.id === id && live.expanded ? livePreview : undefined
-            const follow = preview && preview.scrollHeight - preview.scrollTop - preview.clientHeight < 32
-            live.stage = 'Модель генерирует ответ'
-            live.text += event.text
-            if (follow) void tick().then(() => { if (livePreview === preview) preview.scrollTop = preview.scrollHeight })
+          live.modelRequest = modelRequest
+          const last = context[context.length - 1]
+          const messages = !system ? context : previous ? [
+            { role: 'system', content: system }, ...context, { role: 'assistant', content: previous },
+            { role: 'user', content: 'Результат шага и текущее состояние приложения. Продолжи исходную задачу.\n' + observation },
+          ] : [
+            { role: 'system', content: system }, ...context.slice(0, -1),
+            { ...last, content: last.content + '\n\nСостояние приложения (JSON):\n' + observation },
+          ]
+          const progress = new Channel<ModelProgress>()
+          progress.onmessage = (event) => {
+            if (!current() || live.modelRequest !== modelRequest) {
+              if (!current() && event.kind === 'waiting') void cancelNative(modelRequest).catch(() => {})
+              return
+            }
+            live.updated = Date.now()
+            if (event.kind === 'waiting') live.stage = 'Жду ответа сервера'
+            else if (event.kind === 'receiving') live.stage = 'Сервер ответил, жду текст'
+            else if (event.kind === 'activity' && !live.text) live.stage = 'Получаю данные от модели, жду текст'
+            else if (event.kind === 'delta') {
+              live.stage = 'Модель генерирует ответ'
+              if (system) return
+              const preview = active && conversation?.id === id && live.expanded ? livePreview : undefined
+              const follow = preview && preview.scrollHeight - preview.scrollTop - preview.clientHeight < 32
+              live.text += event.text
+              if (follow) void tick().then(() => { if (livePreview === preview) preview.scrollTop = preview.scrollHeight })
+            }
+          }
+          try {
+            return await invoke<ModelReply>('model_chat', { connection, model, messages,
+              temperature: system ? Math.min(requestTemperature, 0.3) : requestTemperature,
+              structured: Boolean(system), requestId: modelRequest, progress })
+          } finally {
+            live.modelRequest = undefined
           }
         }
-        pending[id].modelStarted = true
-        result = await invoke<ModelReply>('model_chat', { connection, model, messages: context, page, temperature: requestTemperature, requestId: token, progress })
+        const skills = await listSkills().catch(error => {
+          if (current()) pending[id].trace.push({ label: 'Каталог навыков', result: String(error) })
+          return []
+        })
+        if (!current()) return
+        const catalog = skillCatalog(intent, skills, useBrowser || /навык|шаблон/iu.test(intent))
+        if (useBrowser || catalog.length || runRequirements) {
+          let usage: TokenUsage | null = null
+          const content = await runChatTask({
+            browser: useBrowser ? { settings, step: execute } : undefined,
+            inspectPage,
+            runRequirements,
+            skills: catalog,
+            loadSkill: readSkill,
+            alive: () => current() && (!useBrowser || sameTab()),
+            record: (label, result) => pending[id].trace.push({ label, result }),
+            ask: async (system, observation, previous) => {
+              const reply = await ask(system, observation, previous)
+              usage = reply.usage
+              return reply.message.content
+            },
+          })
+          if (content === undefined || !current()) return
+          result = { message: { role: 'assistant', content }, usage }
+        } else {
+          result = await ask()
+        }
         if (current() && capacityByThread[currentScope] == null && connection.provider === 'ollama') {
           void refreshCapacity(currentSelection, currentScope)
         }
@@ -405,15 +492,17 @@
         return
       }
       if (!current()) return
-      chat.messages = [...request, local ? result.message : { ...result.message, modelScope: currentScope }]
+      const trace = pending[id].trace
+      chat.messages = [...request, { ...result.message, modelScope: local ? undefined : currentScope,
+        trace: trace.length ? [...trace] : undefined }]
       chat.draft = ''
       chat.draftImages = []
-      chat.pageTopic = local ? hasPage && browserTabId === tab && browserEpoch === epoch : usedPage
       if (!local) {
         usageByThread[id] = result.usage
       }
     } catch (error) {
       if (current()) {
+        if (useBrowser || pending[id].trace.length) pending[id].trace.push({ label: 'Остановка', result: String(error) })
         retainPartial(chat, pending[id])
         errors[id] = String(error)
       }
@@ -457,7 +546,8 @@
     if (!saveChatHistory(next) && !historyDiskWritable) throw new Error('Не удалось сохранить список бесед.')
     for (const image of [...(current.chats[index].draftImages ?? []), ...current.chats[index].messages.flatMap(message => message.images ?? [])]) discarded.add(image.id)
     group = next
-    if (pending[id]?.modelStarted) void cancelNative(pending[id].token).catch(() => {})
+    const modelRequest = pending[id]?.modelRequest
+    if (modelRequest) void cancelNative(modelRequest).catch(() => {})
     delete pending[id]
     delete errors[id]
     delete usageByThread[id]
@@ -500,7 +590,7 @@
     <PanelDivider bind:width={() => listWidth, (value) => preferredListWidth = value}
       minWidth={112} maxWidth={maxListWidth} storageKey="my-simple-ai-chat-list-width" label="Ширина списка чатов" />
   </aside>
-  <div class="chat-content">
+  <div class="chat-content" bind:this={chatContent} style:--chat-text-zoom={`${textZoom}px`}>
   {#if saveFailed || historyDiskFailed}<p class="status error" role="status">Не удалось записать или прочитать одно из хранилищ истории.</p>{/if}
   {#if historyReady && conversation}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can scroll the chat history.) -->
@@ -515,6 +605,14 @@
         {:else if message.local}<div class="browser-result">{message.content}</div>
         {:else}<ChatMarkdown content={message.content} {onOpenLink} />{/if}
         {#if message.images?.length}{@render attachments(message.images, false)}{/if}
+        {#if message.trace?.length}
+          <details class="task-trace">
+            <summary>Ход работы · {message.trace.length}</summary>
+            <ol>
+              {#each message.trace as step}<li><strong>{step.label}</strong> · {step.result}</li>{/each}
+            </ol>
+          </details>
+        {/if}
         {#if message.interrupted && message.role === 'assistant'}<small>Незавершённый ответ</small>{/if}
       </article>
     {/each}
@@ -596,9 +694,13 @@
 </section>
 
 <style>
+  .task-trace { margin-top: 8px; font-size: .85em; overflow-wrap: anywhere; }
+  .task-trace summary { cursor: pointer; color: var(--muted); }
+  .task-trace ol { margin: 6px 0 0; padding-inline-start: 22px; }
   .chat { min-width: 0; min-height: 0; display: grid; grid-template-columns: var(--chat-list-width) minmax(0, 1fr); }
   .chat-content {
-    --message-gutter: max(12px, calc((100% - 38rem) / 2));
+    --message-width: 52rem;
+    --message-gutter: max(12px, calc((100% - var(--message-width)) / 2));
     min-width: 0; min-height: 0; display: flex; flex-direction: column;
   }
 
@@ -613,22 +715,22 @@
   .progress-toggle { display: inline-flex; gap: 4px; align-items: center; vertical-align: middle; padding: 3px 4px; border: 0; border-radius: 4px; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
   .progress-toggle:hover { background: var(--hover); }
   .progress-toggle.expanded :global(svg) { transform: rotate(90deg); }
-  .live-preview { min-height: 0; max-height: min(24vh, 14rem); margin: 0 var(--message-gutter) 5px; padding: 7px 10px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-left: 2px solid var(--border); color: var(--text); background: var(--surface); font-size: 13px; }
+  .live-preview { min-height: 0; max-height: min(24vh, 14rem); margin: 0 var(--message-gutter) 5px; padding: 7px 10px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-left: 2px solid var(--border); color: var(--text); background: var(--surface); font-size: calc(13px + var(--chat-text-zoom)); }
   .live-text { white-space: pre-wrap; overflow-wrap: anywhere; }
   article small { color: var(--muted); }
   .transcript { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; }
   .transcript-messages {
     display: grid;
-    grid-template-columns: 1fr minmax(0, min(100%, 38rem)) 1fr;
+    grid-template-columns: 1fr minmax(0, min(100%, var(--message-width))) 1fr;
   }
   .folder-list, .transcript, .live-preview, textarea { scrollbar-width: none; }
   .folder-list::-webkit-scrollbar, .transcript::-webkit-scrollbar, .live-preview::-webkit-scrollbar, textarea::-webkit-scrollbar {
     display: none; width: 0; height: 0;
   }
   .transcript:focus-visible, .live-preview:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
-  article { grid-column: 2; width: fit-content; max-width: min(90%, 75ch); margin-bottom: 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 14px; }
+  article { grid-column: 2; width: fit-content; max-width: 95%; margin-bottom: 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: calc(14px + var(--chat-text-zoom)); }
   article:has(:global(.message-markdown :is(h1, h2, h3, h4, h5, h6, blockquote, ul, ol, pre))) {
-    width: min(90%, 72ch);
+    width: 95%;
   }
   article:has(:global(.message-markdown .markdown-table)) {
     grid-column: 1 / -1;
@@ -637,12 +739,12 @@
     max-width: 100%;
   }
   article.user { margin-left: auto; background: var(--raised); }
-  .message-author { display: block; margin-bottom: 7px; color: var(--muted); font-size: 12px; }
+  .message-author { display: block; margin-bottom: 7px; color: var(--muted); font-size: calc(12px + var(--chat-text-zoom)); }
   .browser-result { white-space: pre-wrap; overflow-wrap: anywhere; }
   .status { margin: 0; padding: 8px 12px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
   .error { color: var(--danger); }
   .composer { container-type: inline-size; display: grid; gap: 3px; margin: 4px var(--message-gutter) 12px; padding: 6px; border-radius: 9px; background: var(--raised); }
-  textarea { display: block; width: 100%; min-width: 0; padding: 7px 6px; border: 0; border-radius: 4px; background: transparent; color: var(--text); font: inherit; line-height: 18px; field-sizing: content;
+  textarea { display: block; width: 100%; min-width: 0; padding: 7px 6px; border: 0; border-radius: 4px; background: transparent; color: var(--text); font: inherit; font-size: calc(1em + var(--chat-text-zoom)); line-height: calc(18px + var(--chat-text-zoom)); field-sizing: content;
     min-height: 36px; max-height: clamp(72px, 30vh, 240px); overflow-y: auto; resize: none; }
   textarea:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
   .composer-meta { display: flex; align-items: center; gap: 3px; min-width: 0; color: var(--muted); }

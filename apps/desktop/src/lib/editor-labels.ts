@@ -44,27 +44,46 @@ export function labelTopBarIcon(key: string, icon: string): string {
 }
 
 export function labelEditorControls(root: HTMLElement): () => void {
+  const iconSelector = '.top-bar-item [data-note-control]'
+  const controlSelector = controls.map(([selector]) => selector).join(', ')
+  const selector = `${iconSelector}, ${controlSelector}`
+  const changingLabel = '.top-bar-heading-button, .language-button'
+
   function label(element: Element, title: string, name = title) {
     if (element.getAttribute('title') !== title) element.setAttribute('title', title)
     if (element.getAttribute('aria-label') !== name) element.setAttribute('aria-label', name)
   }
 
-  function update() {
-    for (const icon of root.querySelectorAll<SVGElement>('.top-bar-item [data-note-control]')) {
-      const button = icon.closest('button')
-      const text = editorLabels[icon.dataset.noteControl ?? '']
+  function update(element: Element) {
+    if (element.matches(iconSelector)) {
+      const button = element.closest('button')
+      const text = editorLabels[element.getAttribute('data-note-control') ?? '']
       if (button && text) label(button, text)
+      return
     }
-    for (const [selector, text] of controls) {
-      for (const control of root.querySelectorAll(selector)) {
-        const visibleName = control.matches('.top-bar-heading-button, .language-button')
-          ? control.textContent?.trim() : ''
-        label(control, text, visibleName ? `${text}. ${visibleName}` : text)
-      }
+    const text = controls.find(([control]) => element.matches(control))?.[1]
+    if (text) {
+      const name = element.matches(changingLabel) ? element.textContent?.trim() : ''
+      label(element, text, name ? `${text}. ${name}` : text)
     }
   }
 
-  const observer = new MutationObserver(update)
+  function updateSubtree(element: Element) {
+    if (element.matches(selector)) update(element)
+    for (const control of element.querySelectorAll(selector)) update(control)
+  }
+
+  const observer = new MutationObserver((records) => {
+    for (const { target, addedNodes } of records) {
+      if (!(target instanceof Element) || target.closest('.cm-editor') || !root.contains(target)) continue
+      const button = target.closest(changingLabel)
+      if (button) update(button)
+      for (const node of addedNodes) {
+        if (node instanceof Element && root.contains(node) && !node.matches('.cm-editor')) updateSubtree(node)
+      }
+    }
+  })
+  updateSubtree(root)
   observer.observe(root, { childList: true, subtree: true })
   return () => observer.disconnect()
 }

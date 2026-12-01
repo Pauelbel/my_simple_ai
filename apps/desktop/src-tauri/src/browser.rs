@@ -12,6 +12,7 @@ use windows_sys::Win32::{
 };
 
 pub mod page;
+pub mod settings;
 
 #[derive(Serialize)]
 pub struct ResizeMouse {
@@ -121,10 +122,25 @@ pub async fn browser_layout(
     let restore = initial_url
         .and_then(|url| Url::parse(&url).ok())
         .filter(|url| allowed_url(url, dev_url.as_ref()));
+    let popup_app = app.clone();
+    let popup_label = label.clone();
+    let popup_dev_url = dev_url.clone();
     let builder = WebviewBuilder::new(label, WebviewUrl::External(blank.clone()))
         .data_directory(profile)
         .on_navigation(move |url| *url == blank || allowed_url(url, dev_url.as_ref()))
-        .on_new_window(|_, _| NewWindowResponse::Deny);
+        .on_new_window(move |url, _| {
+            if allowed_url(&url, popup_dev_url.as_ref()) {
+                let app = popup_app.clone();
+                let label = popup_label.clone();
+                // Queue navigation from a worker to avoid re-entering WebView2's callback.
+                tauri::async_runtime::spawn(async move {
+                    if let Some(child) = app.get_webview(&label) {
+                        let _ = child.navigate(url);
+                    }
+                });
+            }
+            NewWindowResponse::Deny
+        });
     let child = main
         .window()
         .add_child(builder, position, size)

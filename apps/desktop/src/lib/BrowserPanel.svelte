@@ -64,10 +64,8 @@
     return true
   }
 
-  export function openBlank() {
-    const empty = tabs.find(tab => !tab.url)
-    if (empty) selected = empty.id
-    else addTab()
+  export function ensureTab() {
+    if (!tabs.length) addTab()
   }
 
   function closeTab(id: string) {

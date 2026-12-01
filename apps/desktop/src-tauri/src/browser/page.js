@@ -19,9 +19,6 @@ function panelPage(request) {
     return hit !== null && element.contains(hit)
   }
 
-  const buttons = Array.from(document.querySelectorAll(buttonSelector)).filter(element =>
-    element instanceof HTMLElement && rendered(element)
-    && Array.from(element.getClientRects()).some(rect => onScreen(rect, element, true)))
   const labelOf = element => {
     if (element instanceof HTMLInputElement) return clean(element.value)
     return clean(element.innerText) || clean(element.getAttribute('aria-label') || element.title || '')
@@ -29,14 +26,26 @@ function panelPage(request) {
   const eligible = element => !element.matches(':disabled')
     && !element.closest('[inert], [aria-disabled="true"]')
 
-  function snapshot() {
+  const selectors = {
+    button: buttonSelector,
+    link: 'a[href], [role="link"]',
+    control: buttonSelector + ', a[href], [role="link"]',
+    field: 'textarea, input:not([type]), input[type="text"], input[type="search"], input[type="email"], input[type="url"], input[type="tel"], input[type="number"]',
+    select: 'select',
+    text: 'h1,h2,h3,h4,h5,h6,p,li,dt,dd,td,th,figcaption,[role="heading"],[role="paragraph"]',
+  }
+  const visible = element => element instanceof HTMLElement && rendered(element)
+    && Array.from(element.getClientRects()).some(rect => onScreen(rect, element, true))
+  const references = globalThis.mySimpleAiReferences ??= { url: '', prefix: '', elements: new Map() }
+
+  function snapshot(preferred = []) {
     const text = []
     let size = 0
     let checked = 0
-    if (document.body) {
+    if (request.includeText !== false && document.body) {
       const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
       const range = document.createRange()
-      for (let node = walker.nextNode(); node && size < 4800 && checked < 3000; node = walker.nextNode()) {
+      for (let node = walker.nextNode(); node && size < 2400 && checked < 3000; node = walker.nextNode()) {
         checked++
         const parent = node.parentElement
         if (!node.data.trim() || !parent || parent.closest(excludedText)) continue
@@ -45,11 +54,11 @@ function panelPage(request) {
         if (!Array.from(range.getClientRects()).some(rect => onScreen(rect, parent, false))) continue
         const words = []
         for (const word of node.data.matchAll(/\S+/gu)) {
-          if (checked++ >= 3000 || size >= 4800) break
+          if (checked++ >= 3000 || size >= 2400) break
           range.setStart(node, word.index)
           range.setEnd(node, word.index + word[0].length)
           if (Array.from(range.getClientRects()).some(rect => onScreen(rect, parent, true))) {
-            const visible = word[0].slice(0, 4800 - size)
+            const visible = word[0].slice(0, 2400 - size)
             words.push(visible)
             size += visible.length + 1
           }
@@ -58,11 +67,54 @@ function panelPage(request) {
       }
     }
     const address = new URL(location.href)
+    const interactive = ['field', 'select', 'button', 'link']
+    const roles = [...interactive, 'text']
+    const candidates = new Set(preferred.slice(0, 12))
+    for (const role of request.includeText === false ? interactive : roles) {
+      const limit = role === 'text' ? 5 : 10
+      let found = 0
+      for (const element of document.querySelectorAll(selectors[role])) {
+        if (visible(element)) {
+          candidates.add(element)
+          if (++found >= limit) break
+        }
+      }
+    }
+    references.url = location.href
+    references.prefix = crypto.getRandomValues(new Uint32Array(2)).join('e')
+    references.elements.clear()
+    const elements = [...candidates].slice(0, 36).map((element, index) => {
+      const role = roles.find(kind => element.matches(selectors[kind]))
+      const label = nameOf(element).slice(0, 140)
+      const id = references.prefix + 'e' + (index + 1)
+      references.elements.set(id, { element, role, label, href: element.getAttribute('href') })
+      const area = element.closest('form, search, nav, [role="search"], [role="navigation"], section, [role="region"]')
+      const group = area && (area.getAttribute('aria-label') || area.querySelector(':scope > h1, :scope > h2, :scope > legend')?.textContent || area.getAttribute('role') || area.localName)
+      const testId = element.getAttribute('data-testid')
+      const name = element.getAttribute('name')
+      const htmlId = element.id
+      const href = element instanceof HTMLAnchorElement && URL.canParse(element.href, location.href)
+        ? new URL(element.href, location.href) : null
+      const summary = { id, role, label }
+      if (group) summary.group = clean(group).slice(0, 70)
+      if (htmlId) summary.htmlId = htmlId.slice(0, 90)
+      if (testId) summary.testId = testId.slice(0, 90)
+      if (name) summary.name = name.slice(0, 90)
+      if (href && /^https?:$/u.test(href.protocol)) summary.href = (href.origin === address.origin ? '' : href.origin) + href.pathname.slice(0, 120)
+      if (!eligible(element)) summary.disabled = true
+      if (element instanceof HTMLInputElement) summary.type = element.type
+      if (element instanceof HTMLSelectElement) {
+        summary.options = Array.from(element.options).filter(option => !option.disabled && !option.closest('optgroup[disabled]'))
+          .slice(0, 8).map(option => clean(option.label).slice(0, 60))
+        summary.selected = clean(element.selectedOptions[0]?.label ?? '').slice(0, 60)
+      }
+      return summary
+    })
     return {
       url: address.origin + address.pathname,
       title: clean(document.title).slice(0, 240),
       text: text.join('\n'),
-      buttons: buttons.map(labelOf).filter(label => label && label.length <= 200).slice(0, 40),
+      elements,
     }
   }
 
@@ -104,14 +156,6 @@ function panelPage(request) {
     return { count: Number(window.scrollY !== before), before_url: beforeUrl }
   }
 
-  const selectors = {
-    button: buttonSelector,
-    link: 'a[href], [role="link"]',
-    control: buttonSelector + ', a[href], [role="link"]',
-    field: 'textarea, input:not([type]), input[type="text"], input[type="search"], input[type="email"], input[type="url"], input[type="tel"], input[type="number"]',
-    select: 'select',
-    text: 'h1,h2,h3,h4,h5,h6,p,li,dt,dd,td,th,figcaption,[role="heading"],[role="paragraph"]',
-  }
   const selector = selectors[action.target.role]
   if (!selector) return { error: 'Уточните тип элемента.' }
 
@@ -134,22 +178,31 @@ function panelPage(request) {
 
   const requested = clean(action.target.label ?? '').toLocaleLowerCase()
   const singular = ['click', 'fill', 'select'].includes(action.kind)
-  if (singular && !requested) return { error: 'Уточните подпись элемента.' }
-  const candidates = action.target.role === 'button' ? buttons : Array.from(document.querySelectorAll(selector))
-    .filter(element => element instanceof HTMLElement && rendered(element)
-      && Array.from(element.getClientRects()).some(rect => onScreen(rect, element, true)))
+  const id = action.target.id
+  if (singular && !requested && !id) return { error: 'Уточните подпись элемента.' }
+  const reference = id && references.url === location.href && references.elements.get(id)
+  if (id && (!reference || reference.role !== action.target.role || !reference.element.isConnected
+      || !reference.element.matches(selector) || !visible(reference.element)
+      || reference.element.getAttribute('href') !== reference.href
+      || nameOf(reference.element).slice(0, 140) !== reference.label)) {
+    return { error: 'Цель устарела. Снимите актуальное состояние страницы.' }
+  }
+  const candidates = reference ? [reference.element] : Array.from(document.querySelectorAll(selector)).filter(visible)
+  const locator = action.target.locator
+  const attributes = { htmlId: 'id', testId: 'data-testid', name: 'name' }
   const matches = candidates.filter(element => {
+    if (locator) return element.getAttribute(attributes[locator.by]) === locator.value
     if (!requested) return true
     const name = nameOf(element).toLocaleLowerCase()
     return action.kind === 'find' || (action.kind === 'highlight' && action.target.role === 'text')
       ? name.includes(requested) : name === requested
   })
-  if (!matches.length) return { error: 'В видимой области нет подходящего элемента.' }
+  if (!matches.length && action.kind !== 'find') return { error: 'В видимой области нет подходящего элемента.' }
   if ((singular || (action.kind === 'highlight' && requested)) && matches.length !== 1) {
     return { error: 'В видимой области найдено несколько подходящих элементов. Уточните подпись или прокрутите страницу.' }
   }
   const names = matches.map(nameOf).filter(Boolean).slice(0, 12)
-  if (action.kind === 'find') return { count: matches.length, names, snapshot: snapshot() }
+  if (action.kind === 'find') return { count: matches.length, names, snapshot: snapshot(matches) }
   if (action.kind === 'highlight') {
     clear()
     for (const element of matches) {

@@ -108,7 +108,54 @@
     noticeTimer = setTimeout(() => { notice = '' }, 1800)
   }
 
+  function keepScrollPosition() {
+    let width = root.clientWidth
+    let anchor: { range: Range; offset: number } | undefined
+
+    function readingPosition() {
+      const content = root.querySelector('.ProseMirror')
+      if (!content) return
+      const bounds = content.getBoundingClientRect()
+      const viewport = shell.getBoundingClientRect()
+      const toolbar = root.querySelector('.milkdown-top-bar')?.getBoundingClientRect()
+      const top = Math.max(viewport.top, toolbar?.bottom ?? viewport.top)
+      const left = bounds.left + parseFloat(getComputedStyle(content).paddingLeft)
+      return { content, top, left }
+    }
+
+    function remember() {
+      if (root.clientWidth !== width || shell.scrollTop === 0) {
+        if (shell.scrollTop === 0) anchor = undefined
+        return
+      }
+      const position = readingPosition()
+      const range = position && document.caretRangeFromPoint(position.left + 2, position.top + 2)
+      anchor = range && position.content.contains(range.startContainer) && range.getClientRects().length
+        ? { range, offset: range.getBoundingClientRect().top - position.top }
+        : undefined
+    }
+
+    const stopScrollListener = on(shell, 'scroll', remember, { passive: true })
+    const observer = new ResizeObserver(() => {
+      const nextWidth = root.clientWidth
+      if (!nextWidth || width === nextWidth) return
+      width = nextWidth
+      const position = readingPosition()
+      if (anchor && position?.content.contains(anchor.range.startContainer) && anchor.range.getClientRects().length) {
+        const shift = anchor.range.getBoundingClientRect().top - position.top - anchor.offset
+        if (Math.abs(shift) >= 1) shell.scrollTop += shift
+      }
+      remember()
+    })
+    observer.observe(root, { box: 'border-box' })
+    return () => {
+      stopScrollListener()
+      observer.disconnect()
+    }
+  }
+
   onMount(() => {
+    const stopKeepingScrollPosition = keepScrollPosition()
     const stopWheelListener = on(shell, 'wheel', (event) => {
       if (!event.ctrlKey || event.altKey || event.metaKey || event.deltaY === 0) return
       event.preventDefault()
@@ -197,6 +244,7 @@
     })
     return () => {
       stopWheelListener()
+      stopKeepingScrollPosition()
       stopLabeling()
       disposed = true
       editor = undefined

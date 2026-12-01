@@ -12,6 +12,7 @@ export type ModelConfig = { profiles: ModelProfile[]; selectedId: string }
 export type ModelSelection = { id: string; connection: ModelConnection; model: string }
 
 export const chatTemperatures = [
+  { value: 0, label: 'Отключить' },
   { value: 0.2, label: 'Лёгкая' },
   { value: 0.8, label: 'Средняя' },
   { value: 1.2, label: 'Высокая' },

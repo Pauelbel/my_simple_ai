@@ -4,6 +4,9 @@
   import { onMount, tick } from 'svelte'
   import NotesSettings from './lib/NotesSettings.svelte'
   import ModelSettings from './lib/ModelSettings.svelte'
+  import BrowserSettings from './lib/BrowserSettings.svelte'
+  import Skills from './lib/Skills.svelte'
+  import { commands, defaultBrowserSettings, loadBrowserSettings, saveBrowserSettings, type BrowserSettings as BrowserPreferences } from './lib/browser-settings'
   import { parseModelConfig, readModelConfig, selectModel, writeModelConfig, type ModelConfig } from './lib/model-config'
   import Collections from './lib/Collections.svelte'
   import Icon from './lib/Icon.svelte'
@@ -19,15 +22,26 @@
     moveFolder, relocatePath, updatesEnabled, type NoteSummary,
   } from './lib/bridge'
 
-  type Section = 'notes' | 'collections' | 'chat' | 'settings'
+  type Section = 'notes' | 'skills' | 'collections' | 'chat' | 'settings'
   const sectionTitles: Record<Section, string> = {
-    notes: 'Заметки', collections: 'Коллекции', chat: 'Чат', settings: 'Настройки',
+    notes: 'Заметки', skills: 'Навыки', collections: 'Коллекции', chat: 'Чат', settings: 'Настройки',
   }
   type FolderDrop = { target: string; position: 'before' | 'inside' | 'after' }
 
   let section: Section = $state('notes')
   let settingsBusy = $state(false)
-  let settingsTab = $state<'general' | 'models'>('general')
+  let settingsTab = $state<'general' | 'models' | 'browser'>('general')
+  let browserSettings = $state<BrowserPreferences>({ ...defaultBrowserSettings, disabled: commands.map(command => command.kind) })
+  let browserSettingsReady = $state(false)
+  let browserSettingsError = $state('')
+
+  async function saveBrowserPreferences(settings: BrowserPreferences) {
+    settingsBusy = true
+    try {
+      await saveBrowserSettings(settings)
+      browserSettings = settings
+    } finally { settingsBusy = false }
+  }
   let modelConfig = $state(readModelConfig())
   let modelConfigReady = $state(false)
   let modelDiskWritable = false
@@ -49,6 +63,10 @@
 
   onMount(() => {
     if (!desktop) { modelConfigReady = true; return }
+    if (browserAvailable) void loadBrowserSettings().then(settings => {
+      browserSettings = settings
+      browserSettingsReady = true
+    }).catch(error => { browserSettingsError = String(error) })
     void invoke<unknown>('load_app_data', { kind: 'modelProfiles' }).then(async data => {
       const saved = parseModelConfig(data)
       if (saved) modelConfig = saved
@@ -124,7 +142,7 @@
   function toggleBrowser() {
     if (browserOpen) closeBrowser()
     else {
-      browserPanel?.openBlank()
+      browserPanel?.ensureTab()
       browserOpen = true
     }
   }
@@ -675,6 +693,11 @@
       <button class:active={!browserOnly && section === 'notes'} class="rail-button" title="Заметки"
         aria-current={!browserOnly && section === 'notes' ? 'true' : undefined}
         onclick={() => toggleSection('notes')}><Icon name="note" size={17} /></button>
+      {#if desktop}
+        <button class:active={!browserOnly && section === 'skills'} class="rail-button" title="Навыки"
+          aria-current={!browserOnly && section === 'skills' ? 'true' : undefined}
+          onclick={() => toggleSection('skills')}><Icon name="skills" size={17} /></button>
+      {/if}
       <button class:active={!browserOnly && section === 'collections'} class="rail-button" title="Коллекции"
         aria-current={!browserOnly && section === 'collections' ? 'true' : undefined}
         onclick={() => toggleSection('collections')}><Icon name="table" size={17} /></button>
@@ -732,6 +755,10 @@
               disabled={settingsBusy || updating} onclick={() => settingsTab = 'general'}>Общие</button>
             <button class="button" class:primary={settingsTab === 'models'} aria-pressed={settingsTab === 'models'}
               disabled={settingsBusy || updating} onclick={() => settingsTab = 'models'}>Модели</button>
+            {#if browserAvailable}
+              <button class="button" class:primary={settingsTab === 'browser'} aria-pressed={settingsTab === 'browser'}
+                disabled={settingsBusy || updating} onclick={() => settingsTab = 'browser'}>Чат и браузер</button>
+            {/if}
           </nav>
         {/if}
         {#if desktop && settingsTab === 'models'}
@@ -739,6 +766,9 @@
           {#if modelConfigReady}
             <ModelSettings config={modelConfig} onSave={saveModelConfig} bind:busy={settingsBusy} disabled={updating} />
           {/if}
+        {:else if browserAvailable && settingsTab === 'browser'}
+          {#if browserSettingsError}<p class="status error" role="status">{browserSettingsError}</p>{/if}
+          <BrowserSettings settings={browserSettings} onSave={saveBrowserPreferences} disabled={updating || !browserSettingsReady} />
         {:else}
           <NotesSettings onChange={updateNotesFolder} {dark} onToggleTheme={toggleTheme} disabled={updating} bind:busy={settingsBusy} />
         {/if}
@@ -855,8 +885,10 @@
         </section>
       </div>
     {/if}
-    {#if desktop}<Chat active={!browserOnly && section === 'chat'} browserOpen={browserOpen && !updating}
-      browserPageOpen={Boolean(browserPageUrl)} {browserTabId} selection={modelSelection}
+    {#if desktop}
+      <Skills active={!browserOnly && section === 'skills'} fontSize={noteFontSize} onZoom={changeNoteFontSize} />
+      <Chat active={!browserOnly && section === 'chat'} browserOpen={browserOpen && !updating}
+      browserPageOpen={Boolean(browserPageUrl)} {browserTabId} {browserSettings} selection={modelSelection}
       config={modelConfig} onSaveConfig={saveChatModel}
       onOpenLink={browserAvailable ? openChatLink : undefined} />{/if}
   </main>

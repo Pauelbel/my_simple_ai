@@ -81,7 +81,7 @@ function browserAction(value: object, settings: BrowserSettings, page?: PageSnap
       && typeof value.value === 'string' && value.value.trim() && value.value.length <= 240) {
     target = { role: value.role, locator: { by: value.by, value: value.value } }
   } else {
-    throw new Error('Возьми ref из актуального снимка или используй роль и подпись для find.')
+    throw new Error('Укажи ref из снимка. Для find по подписи или атрибуту укажи role и параметры поиска без ref.')
   }
   if (kind === 'find' || kind === 'highlight' || kind === 'click') {
     if (kind === 'click' && target.role !== 'button' && target.role !== 'link') throw new Error('Нажать можно кнопку или ссылку.')
@@ -136,7 +136,7 @@ function taskPrompt(settings: BrowserSettings | undefined, canUseSkill: boolean,
       has('click') && 'Нажать ссылку или кнопку: {"kind":"click","ref":"e3"}.',
       has('fill') && 'Заполнить поле: {"kind":"fill","ref":"e1","value":"чай"}.',
       has('select') && 'Выбрать вариант: {"kind":"select","ref":"e4","value":"Цена"}.',
-      has('find') && 'Поиск по подписи: {"kind":"find","role":"link","label":"Доставка"}. Проверка локатора: {"kind":"find","role":"field","by":"htmlId","value":"query"} (by: htmlId, testId, name). Роли: button, link, control, field, select, text.',
+      has('find') && 'Поиск по подписи: {"kind":"find","role":"link","label":"Доставка"}. Проверка локатора: {"kind":"find","role":"field","by":"htmlId","value":"query"} (by: htmlId, testId, name). В этих двух формах ref опускается. Роли: button, link, control, field, select, text.',
       ...browser.filter(command => command.kind !== 'read' || !page || error)
         .map(command => `${command.kind} — ${command.description} ${command.params}`.trim()),
       'При прогоне QA выполняй шаги в исходном порядке. Поле remainingRunSteps содержит ещё не выполненные действия. Сверяй видимый результат с ожидаемым. Для проекта тестов осмотри блок и используй наблюдаемые локаторы.',
@@ -181,6 +181,7 @@ export async function runChatTask(options: TaskOptions): Promise<string | undefi
   let actions = 0
   let fix = ''
   let invalid = 0
+  let locatorRepairs = 0
   let previous: string | undefined
   let observation: Observation = {}
   const budget = browser?.settings.budget ?? 0
@@ -192,7 +193,7 @@ export async function runChatTask(options: TaskOptions): Promise<string | undefi
   let inspectPage = Boolean(options.inspectPage && browser && !browser.settings.disabled.includes('read'))
   while (alive()) {
     const exhausted = Boolean(browser) && actions >= budget
-    const final = invalid >= 2
+    const final = invalid >= 2 || locatorRepairs > 0
     const availableSkills = requested.size < 2 ? skills.filter(skill => !requested.has(skill.ref)) : []
     let next: Decision
     if (inspectPage) {
@@ -208,7 +209,7 @@ export async function runChatTask(options: TaskOptions): Promise<string | undefi
         steps: log,
         remainingRunSteps: runRequirements ? outstanding : undefined,
         remainingActions: budget - actions,
-        instruction: final ? 'Верни kind answer. Если задача не завершена, сообщи, что осталось.'
+        instruction: final ? ['Верни kind answer. Если задача не завершена, сообщи, что осталось.', fix].filter(Boolean).join(' ')
           : [exhausted && 'Лимит браузера исчерпан. Дай итоговый ответ по фактическим результатам. Можно загрузить подходящий навык.', fix].filter(Boolean).join(' ') || undefined,
       }), previous)
       if (!alive()) return
@@ -226,8 +227,8 @@ export async function runChatTask(options: TaskOptions): Promise<string | undefi
           .map(match => match[1]).filter(name => !seleniumLocators.has(name))
         if (unknown.length) {
           fix = `В Selenium отсутствует: ${[...new Set(unknown)].map(name => 'By.' + name).join(', ')}. Используй By.ID для id и By.CSS_SELECTOR для [data-testid="…"]. Верни исправленный Python-код.`
-          if (final) throw new Error(fix)
-          invalid++
+          if (locatorRepairs >= 2) throw new Error(fix)
+          locatorRepairs++
           continue
         }
       }

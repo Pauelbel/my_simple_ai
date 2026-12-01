@@ -500,7 +500,10 @@
 }
 .message-markdown code { font-family: var(--crepe-font-code); }
 .markdown-table { max-width: 100%; overflow-x: auto; margin: 1em 0; }
-.markdown-table :is(th, td) { border: 1px solid var(--note-rule); }
+.markdown-table :is(th, td) {
+  min-width: calc(12ch + 22px);
+  border: 1px solid var(--note-rule);
+}
 .message-markdown :is(.markdown-code, .markdown-table, .markdown-link):focus-visible {
   outline: 2px solid var(--note-link);
   outline-offset: -2px;

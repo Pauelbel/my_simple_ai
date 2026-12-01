@@ -504,6 +504,7 @@
   {#if historyReady && conversation}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can scroll the chat history.) -->
   <div class="transcript" role="log" aria-label="Сообщения чата" tabindex="0" bind:this={transcript}>
+    <div class="transcript-messages">
     {#key conversation.id}
     {#each messages as message, index (index)}
       <article class:user={message.role === 'user'}>
@@ -517,6 +518,7 @@
     {/each}
     {/key}
     {#if response?.question.local && response.text}<article class="live-text">{response.text}</article>{/if}
+    </div>
   </div>
   {#if response}
     <div class="request-progress">
@@ -612,15 +614,25 @@
   .live-preview { min-height: 0; max-height: min(24vh, 14rem); margin: 0 var(--message-gutter) 5px; padding: 7px 10px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-left: 2px solid var(--border); color: var(--text); background: var(--surface); font-size: 13px; }
   .live-text { white-space: pre-wrap; overflow-wrap: anywhere; }
   article small { color: var(--muted); }
-  .transcript { flex: 1; min-height: 0; overflow-y: auto; padding: 12px var(--message-gutter); }
+  .transcript { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; }
+  .transcript-messages {
+    display: grid;
+    grid-template-columns: 1fr minmax(0, min(100%, 38rem)) 1fr;
+  }
   .folder-list, .transcript, .live-preview, textarea { scrollbar-width: none; }
   .folder-list::-webkit-scrollbar, .transcript::-webkit-scrollbar, .live-preview::-webkit-scrollbar, textarea::-webkit-scrollbar {
     display: none; width: 0; height: 0;
   }
   .transcript:focus-visible, .live-preview:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
-  article { width: fit-content; max-width: min(90%, 75ch); margin-bottom: 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 14px; }
-  article:has(:global(.message-markdown :is(h1, h2, h3, h4, h5, h6, blockquote, ul, ol, pre, table))) {
+  article { grid-column: 2; width: fit-content; max-width: min(90%, 75ch); margin-bottom: 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 14px; }
+  article:has(:global(.message-markdown :is(h1, h2, h3, h4, h5, h6, blockquote, ul, ol, pre))) {
     width: min(90%, 72ch);
+  }
+  article:has(:global(.message-markdown .markdown-table)) {
+    grid-column: 1 / -1;
+    justify-self: center;
+    width: min(100%, 72rem);
+    max-width: 100%;
   }
   article.user { margin-left: auto; background: var(--raised); }
   .message-author { display: block; margin-bottom: 7px; color: var(--muted); font-size: 12px; }

@@ -2323,7 +2323,7 @@ dependencies = [
 
 [[package]]
 name = "my-simple-ai"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "base64 0.23.1",
  "futures-util",

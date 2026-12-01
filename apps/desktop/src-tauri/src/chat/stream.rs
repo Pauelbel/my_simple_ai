@@ -1,4 +1,4 @@
-use super::{request_error, Message, ModelReply, Role, TokenUsage};
+use super::{output_guard, request_error, Message, ModelReply, Role, TokenUsage};
 use reqwest::Response;
 use serde::Serialize;
 use serde_json::Value;
@@ -16,6 +16,7 @@ pub enum Progress {
 #[derive(Default)]
 struct Answer {
     text: String,
+    reasoning: String,
     usage: Option<TokenUsage>,
     finished: bool,
 }
@@ -43,6 +44,9 @@ impl Answer {
                     .iter()
                     .find(|choice| choice["index"].as_u64().unwrap_or(0) == 0)
             });
+            if choice.is_some_and(|value| value["finish_reason"] == "length") {
+                return Err(output_guard::LIMIT.into());
+            }
             self.finished |= choice.is_some_and(|value| value["finish_reason"].is_string());
             (
                 choice.map(|value| &value["delta"]),
@@ -53,17 +57,31 @@ impl Answer {
                 false,
             )
         } else {
+            if event["done_reason"] == "length" {
+                return Err(output_guard::LIMIT.into());
+            }
             (
                 event.get("message"),
                 (&event["prompt_eval_count"], &event["eval_count"]),
                 event["done"].as_bool() == Some(true),
             )
         };
+        if let Some(reasoning) = message.and_then(|value| {
+            value["reasoning_content"]
+                .as_str()
+                .or_else(|| value["thinking"].as_str())
+        }) {
+            let start = self.reasoning.len();
+            self.reasoning.push_str(reasoning);
+            output_guard::check(&self.reasoning, start)?;
+        }
         if let Some(text) = message
             .and_then(|v| v["content"].as_str())
             .filter(|s| !s.is_empty())
         {
+            let start = self.text.len();
             self.text.push_str(text);
+            output_guard::check(&self.text, start)?;
             emit(Progress::Delta(text.to_owned()))?;
         } else if message.is_some() {
             // A provider can signal activity before emitting public answer text.
@@ -189,6 +207,22 @@ pub(super) async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stops_repeated_reasoning_without_sending_it_to_the_ui() {
+        let mut frames = Frames::default();
+        let repeated = serde_json::json!({
+            "choices": [{"delta": {"reasoning_content": "Повторяющийся вывод.\n".repeat(4)}}]
+        });
+        let result = frames.push(
+            format!("data: {repeated}\n\n").as_bytes(),
+            true,
+            &mut |_| {
+                panic!("The repeating delta must not reach the UI");
+            },
+        );
+        assert_eq!(result, Err(output_guard::LOOP.into()));
+    }
 
     #[test]
     fn sse_handles_fragmented_utf8_and_keeps_only_public_text() {

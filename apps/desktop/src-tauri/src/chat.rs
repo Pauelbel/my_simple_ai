@@ -10,6 +10,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 use zeroize::Zeroizing;
 
+mod output_guard;
 mod stream;
 use stream::Progress;
 
@@ -358,6 +359,10 @@ struct ChatRequest {
     messages: Vec<Value>,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_completion_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     format: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<Value>,
@@ -381,7 +386,10 @@ impl ChatRequest {
         let (temperature, options, stream_options) = match provider {
             Provider::Ollama => (
                 None,
-                temperature.map(|temperature| OllamaChatOptions { temperature }),
+                Some(OllamaChatOptions {
+                    temperature,
+                    num_predict: output_guard::MAX_TOKENS,
+                }),
                 None,
             ),
             Provider::LlamaCpp | Provider::OpenAi => (
@@ -396,6 +404,8 @@ impl ChatRequest {
             model,
             messages,
             stream: true,
+            max_tokens: (!matches!(provider, Provider::Ollama)).then_some(output_guard::MAX_TOKENS),
+            max_completion_tokens: None,
             format: (structured && matches!(provider, Provider::Ollama)).then_some("json"),
             response_format: (structured && !matches!(provider, Provider::Ollama))
                 .then(|| json!({ "type": "json_object" })),
@@ -408,7 +418,9 @@ impl ChatRequest {
 
 #[derive(Serialize)]
 struct OllamaChatOptions {
-    temperature: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f64>,
+    num_predict: u32,
 }
 
 #[derive(Serialize)]
@@ -432,6 +444,7 @@ pub fn stop_model_chat(client: State<'_, ModelClient>, request_id: String) -> Re
 #[derive(Deserialize)]
 struct ChatResponse {
     message: Message,
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -449,6 +462,7 @@ struct OpenAiUsage {
 #[derive(Deserialize)]
 struct OllamaChatResponse {
     message: Message,
+    done_reason: Option<String>,
     prompt_eval_count: Option<u32>,
     eval_count: Option<u32>,
 }
@@ -474,6 +488,7 @@ pub async fn model_chat(
     messages: Vec<InputMessage>,
     temperature: Option<f64>,
     structured: Option<bool>,
+    max_output_tokens: Option<u32>,
     request_id: String,
     progress: Channel<Progress>,
 ) -> Result<ModelReply, String> {
@@ -497,6 +512,9 @@ pub async fn model_chat(
             messages,
             temperature,
             structured.unwrap_or(false),
+            max_output_tokens
+                .unwrap_or(output_guard::MAX_TOKENS)
+                .clamp(1, output_guard::MAX_TOKENS),
             &progress,
         )
         .await
@@ -518,6 +536,7 @@ async fn generate(
     messages: Vec<InputMessage>,
     temperature: Option<f64>,
     structured: bool,
+    max_output_tokens: u32,
     progress: &Channel<Progress>,
 ) -> Result<ModelReply, String> {
     if model.trim().is_empty()
@@ -537,6 +556,11 @@ async fn generate(
         temperature,
         structured,
     );
+    if let Some(options) = &mut request.options {
+        options.num_predict = max_output_tokens;
+    } else {
+        request.max_tokens = Some(max_output_tokens);
+    }
     let url = endpoint(&connection.server, connection.provider, true)?;
     let post = |request: &ChatRequest| -> Result<_, String> {
         Ok(connection
@@ -583,11 +607,19 @@ async fn generate(
         {
             request.format = None;
             request.response_format = None;
-        } else if (request.temperature.is_some() || request.options.is_some())
+        } else if request.max_tokens.is_some() && detail.contains("max_completion_tokens") {
+            request.max_completion_tokens = request.max_tokens.take();
+        } else if (request.temperature.is_some()
+            || request
+                .options
+                .as_ref()
+                .is_some_and(|options| options.temperature.is_some()))
             && rejects_temperature
         {
             request.temperature = None;
-            request.options = None;
+            if let Some(options) = &mut request.options {
+                options.temperature = None;
+            }
         } else if request.stream_options.is_some()
             && (detail.contains("stream_options") || detail.contains("include_usage"))
         {
@@ -632,6 +664,9 @@ async fn generate(
     let (message, usage) = match connection.provider {
         Provider::Ollama => {
             let reply = read_response::<OllamaChatResponse>(response).await?;
+            if reply.done_reason.as_deref() == Some("length") {
+                return Err(output_guard::LIMIT.into());
+            }
             (
                 reply.message,
                 Some(TokenUsage {
@@ -642,14 +677,16 @@ async fn generate(
         }
         Provider::LlamaCpp | Provider::OpenAi => {
             let reply = read_response::<OpenAiChatResponse>(response).await?;
-            let message = reply
+            let choice = reply
                 .choices
                 .into_iter()
                 .next()
-                .ok_or("Сервер не вернул ни одного ответа.")?
-                .message;
+                .ok_or("Сервер не вернул ни одного ответа.")?;
+            if choice.finish_reason.as_deref() == Some("length") {
+                return Err(output_guard::LIMIT.into());
+            }
             (
-                message,
+                choice.message,
                 reply.usage.map(|usage| TokenUsage {
                     input: usage.prompt_tokens,
                     output: usage.completion_tokens,
@@ -660,6 +697,7 @@ async fn generate(
     if !matches!(message.role, Role::Assistant) || message.content.trim().is_empty() {
         return Err("Сервер вернул пустой или неожиданный ответ.".into());
     }
+    output_guard::check(&message.content, 0)?;
     Ok(ModelReply {
         message,
         usage: usage.filter(|counts| counts.input.is_some() || counts.output.is_some()),
@@ -700,6 +738,7 @@ fn request_error(error: reqwest::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::output_guard;
     #[test]
     fn chat_temperature_uses_the_provider_request_format() {
         use super::{ChatRequest, Provider};
@@ -725,7 +764,12 @@ mod tests {
             }
             let body = request(None);
             assert!(body.get("temperature").is_none());
-            assert!(body.get("options").is_none());
+            assert!(body["options"]["temperature"].is_null());
+            if matches!(provider, Provider::Ollama) {
+                assert_eq!(body["options"]["num_predict"], output_guard::MAX_TOKENS);
+            } else {
+                assert_eq!(body["max_tokens"], output_guard::MAX_TOKENS);
+            }
             assert!(body.get("format").is_none());
             assert!(body.get("response_format").is_none());
         }

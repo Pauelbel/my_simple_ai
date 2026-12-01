@@ -390,6 +390,9 @@
     pending[id] = { token, question, text: '', stage: 'Готовлю запрос', started, updated: started, expanded: false,
       tab: useBrowser ? tab : undefined, trace: [] }
     const current = () => pending[id]?.token === token
+    const deadline = window.setTimeout(() => {
+      if (current()) stop(id, 'Истекли 5 минут на ответ.')
+    }, 5 * 60_000)
     const sameTab = () => browserOpen && browserTabId === tab && browserEpoch === epoch
     const checkTab = () => {
       if (!current() || !sameTab()) throw new Error('Активная вкладка изменилась.')
@@ -419,16 +422,33 @@
         const context = request.filter(message => forConnection(message, currentSelection)).map(message => ({
           role: message.role, content: message.content, images: message.images?.map(image => image.id),
         }))
-        const ask = async (system?: string, observation?: string, previous?: string) => {
+        let recoveryUsed = false
+        let iterations = 0
+        let remainingTokens = 65_536
+        async function recover(reason: string) {
+          if (!current() || recoveryUsed || iterations >= 32 || remainingTokens <= 0) return false
+          recoveryUsed = true
+          const live = pending[id]
+          live.stage = 'Повторяю запрос после зацикливания'
+          live.trace.push({ label: 'Восстановление', result: reason })
+          await new Promise(resolve => window.setTimeout(resolve, 750))
+          return current()
+        }
+        const requestModel = async (system?: string, observation?: string, previous?: string, retry = false) => {
+          if (++iterations > 32) throw new Error('Достигнут лимит обращений к модели.')
+          if (remainingTokens <= 0) throw new Error('Достигнут общий лимит токенов ответа.')
+          const maxOutputTokens = Math.min(4096, remainingTokens)
+          remainingTokens -= maxOutputTokens
           const modelRequest = crypto.randomUUID()
           const live = pending[id]
           live.modelRequest = modelRequest
           const last = context[context.length - 1]
-          const messages = !system ? context : previous ? [
+          const correction = 'Начни ответ заново и кратко. Избегай повторяющихся фрагментов.'
+          const messages = !system ? (retry ? [...context.slice(0, -1), { ...last, content: last.content + '\n\n' + correction }] : context) : previous ? [
             { role: 'system', content: system }, ...context, { role: 'assistant', content: previous },
             { role: 'user', content: 'Результат шага и текущее состояние приложения. Продолжи исходную задачу.\n' + observation },
           ] : [
-            { role: 'system', content: system }, ...context.slice(0, -1),
+            { role: 'system', content: retry ? system + '\n' + correction : system }, ...context.slice(0, -1),
             { ...last, content: last.content + '\n\nСостояние приложения (JSON):\n' + observation },
           ]
           const progress = new Channel<ModelProgress>()
@@ -451,11 +471,21 @@
             }
           }
           try {
-            return await invoke<ModelReply>('model_chat', { connection, model, messages,
-              temperature: system ? Math.min(requestTemperature, 0.3) : requestTemperature,
-              structured: Boolean(system), requestId: modelRequest, progress })
+            const reply = await invoke<ModelReply>('model_chat', { connection, model, messages,
+              temperature: retry ? 0 : system ? Math.min(requestTemperature, 0.3) : requestTemperature,
+              structured: Boolean(system), maxOutputTokens, requestId: modelRequest, progress })
+            if (reply.usage?.output != null) remainingTokens += Math.max(0, maxOutputTokens - reply.usage.output)
+            return reply
           } finally {
             live.modelRequest = undefined
+          }
+        }
+        const ask = async (system?: string, observation?: string, previous?: string) => {
+          try { return await requestModel(system, observation, previous) }
+          catch (error) {
+            if (String(error) !== 'Модель повторяет один и тот же фрагмент.' || !await recover(String(error))) throw error
+            pending[id].text = ''
+            return await requestModel(system, observation, undefined, true)
           }
         }
         const skills = await listSkills().catch(error => {
@@ -475,6 +505,7 @@
             loadSkill: readSkill,
             alive: () => current() && (!useBrowser || sameTab()),
             record: (label, result) => pending[id].trace.push({ label, result }),
+            recover,
             ask: async (system, observation, previous) => {
               const reply = await ask(system, observation, previous)
               usage = reply.usage
@@ -508,6 +539,7 @@
         errors[id] = String(error)
       }
     } finally {
+      window.clearTimeout(deadline)
       if (current()) {
         delete pending[id]
         if (active && conversation?.id === id) {

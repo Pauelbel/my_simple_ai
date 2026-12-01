@@ -24,6 +24,7 @@ type TaskOptions = {
   ask: (system: string, context: string, previous?: string) => Promise<string>
   alive: () => boolean
   record: (label: string, result: string) => void
+  recover: (reason: string) => Promise<boolean>
 }
 
 type Decision =
@@ -183,6 +184,9 @@ export async function runChatTask(options: TaskOptions): Promise<string | undefi
   let fix = ''
   let invalid = 0
   let draftRepairs = 0
+  let finalAfterLoop = false
+  let previousTool = ''
+  let repetitions = 0
   let previous: string | undefined
   let observation: Observation = {}
   const budget = browser?.settings.budget ?? 0
@@ -194,7 +198,7 @@ export async function runChatTask(options: TaskOptions): Promise<string | undefi
   let inspectPage = Boolean(options.inspectPage && browser && !browser.settings.disabled.includes('read'))
   while (alive()) {
     const exhausted = Boolean(browser) && actions >= budget
-    const final = invalid >= 2 || draftRepairs > 0
+    const final = invalid >= 2 || draftRepairs > 0 || finalAfterLoop
     const availableSkills = requested.size < 2 ? skills.filter(skill => !requested.has(skill.ref)) : []
     let next: Decision
     if (inspectPage) {
@@ -245,6 +249,8 @@ export async function runChatTask(options: TaskOptions): Promise<string | undefi
     }
     if (final) throw new Error('Модель не вернула итоговый ответ.')
     if ('skill' in next) {
+      previousTool = ''
+      repetitions = 0
       const skill = skills.find(item => item.ref === next.skill && !requested.has(item.ref))
       if (!skill || requested.size >= 2) {
         fix = 'Этот навык недоступен. Выбери ref из каталога или ответь.'
@@ -294,6 +300,24 @@ export async function runChatTask(options: TaskOptions): Promise<string | undefi
         : 'Все указанные действия выполнены. Сверь снимок с ожидаемым результатом и дай итог.'
       record('Команда отклонена', fix)
       invalid++
+      continue
+    }
+    // Element IDs belong to one snapshot. Compare the observed element across snapshots.
+    const element = 'target' in action && action.target.id
+      ? observation.page?.elements.find(item => item.id === action.target.id) : undefined
+    const signature = JSON.stringify(element ? [
+      observation.page?.url, { ...action, target: [element.role, element.htmlId, element.testId,
+        element.name, element.label, element.href, observation.page?.elements.indexOf(element)] },
+    ] : action)
+    repetitions = signature === previousTool ? repetitions + 1 : 1
+    previousTool = signature
+    if (repetitions === 3) {
+      const reason = 'Модель трижды запросила одну команду с теми же параметрами.'
+      if (!await options.recover(reason)) throw new Error(reason)
+      if (!alive()) return
+      finalAfterLoop = true
+      previous = undefined
+      fix = 'Команда повторялась. Используй уже полученные результаты и сообщи, что осталось сделать.'
       continue
     }
     actions++

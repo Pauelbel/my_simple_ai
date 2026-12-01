@@ -100,6 +100,9 @@ function panelPage(request) {
       if (htmlId) summary.htmlId = htmlId.slice(0, 90)
       if (testId) summary.testId = testId.slice(0, 90)
       if (name) summary.name = name.slice(0, 90)
+      if (testId && testId.length <= 90) summary.css = `[data-testid=${CSS.escape(testId)}]`
+      else if (htmlId && htmlId.length <= 90) summary.css = `#${CSS.escape(htmlId)}`
+      else if (name && name.length <= 90) summary.css = `[name=${CSS.escape(name)}]`
       if (href && /^https?:$/u.test(href.protocol)) summary.href = (href.origin === address.origin ? '' : href.origin) + href.pathname.slice(0, 120)
       if (!eligible(element)) summary.disabled = true
       if (element instanceof HTMLInputElement) summary.type = element.type

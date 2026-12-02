@@ -2,14 +2,14 @@ use crate::screen_pixels::DesktopBounds;
 use std::io;
 use tauri::{
     window::{Color, WindowBuilder},
-    AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Manager, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tokio::sync::oneshot;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
         CombineRgn, CreateFontW, CreateRectRgn, CreateRoundRectRgn, DeleteObject, DrawTextW,
-        FillRect, GetStockObject, RedrawWindow, SelectObject, SetBkMode, SetTextColor,
+        FillRect, GetStockObject, OffsetRgn, RedrawWindow, SelectObject, SetBkMode, SetTextColor,
         SetWindowRgn, ANTIALIASED_QUALITY, BLACK_BRUSH, DEFAULT_CHARSET, DT_CENTER, DT_SINGLELINE,
         DT_VCENTER, FW_BOLD, HDC, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW, RGN_DIFF, RGN_OR,
         TRANSPARENT,
@@ -17,18 +17,20 @@ use windows_sys::Win32::{
     UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
     UI::WindowsAndMessaging::{
         GetClientRect, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowPos,
-        HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE,
-        SWP_SHOWWINDOW, WDA_EXCLUDEFROMCAPTURE, WM_ERASEBKGND,
+        HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        WDA_EXCLUDEFROMCAPTURE, WM_ERASEBKGND,
     },
 };
 
 pub(super) const CONTROLS: &str = "recording-controls";
 const OUTLINE: &str = "recording-outline";
-const PANEL_WIDTH: f64 = 228.0;
-const PANEL_HEIGHT: f64 = 88.0;
 
-pub(super) fn panel_bounds(app: &AppHandle, area: DesktopBounds) -> Result<DesktopBounds, String> {
-    let monitor = app
+fn panel_bounds(
+    window: &WebviewWindow,
+    area: DesktopBounds,
+    size: PhysicalSize<u32>,
+) -> Result<DesktopBounds, String> {
+    let monitor = window
         .monitor_from_point(
             (area.x + area.width / 2) as f64,
             (area.y + area.height / 2) as f64,
@@ -41,8 +43,13 @@ pub(super) fn panel_bounds(app: &AppHandle, area: DesktopBounds) -> Result<Deskt
     let top = work.position.y;
     let right = left + work.size.width as i32;
     let bottom = top + work.size.height as i32;
-    let width = (PANEL_WIDTH * scale).round() as i32;
-    let height = (PANEL_HEIGHT * scale).round() as i32;
+    let from_scale = window.scale_factor().map_err(|error| error.to_string())?;
+    let width = (f64::from(size.width) * scale / from_scale)
+        .ceil()
+        .clamp(1.0, f64::from(work.size.width)) as i32;
+    let height = (f64::from(size.height) * scale / from_scale)
+        .ceil()
+        .clamp(1.0, f64::from(work.size.height)) as i32;
     let gap = (8.0 * scale).round() as i32;
     let inset_x = gap.min((area.width - width).max(0));
     let inset_y = gap.min((area.height - height).max(0));
@@ -79,7 +86,9 @@ fn countdown_bounds(width: i32, height: i32) -> RECT {
     }
 }
 
-fn set_outline_region(hwnd: HWND, width: i32, height: i32, countdown: bool) -> Result<(), String> {
+fn set_outline_region(hwnd: HWND, countdown: bool) -> Result<(), String> {
+    let (window, client) = crate::screenshots::overlay_rects(hwnd)?;
+    let (width, height) = (client.width, client.height);
     unsafe {
         let outer = CreateRectRgn(0, 0, width, height);
         let inner = CreateRectRgn(2, 2, width - 2, height - 2);
@@ -99,6 +108,10 @@ fn set_outline_region(hwnd: HWND, width: i32, height: i32, countdown: bool) -> R
             );
             ready = !square.is_null() && CombineRgn(outer, outer, square, RGN_OR) != 0;
             DeleteObject(square);
+        }
+        // SetWindowRgn uses window-relative coordinates; GDI paints in the client area.
+        if ready {
+            ready = OffsetRgn(outer, client.x - window.left, client.y - window.top) != 0;
         }
         // After SetWindowRgn succeeds, Windows owns the outer region.
         if !ready || SetWindowRgn(hwnd, outer, 1) == 0 {
@@ -170,10 +183,6 @@ pub(super) fn set_recording_countdown(app: AppHandle, seconds: u8) -> Result<(),
     let frame = app.get_window(OUTLINE).ok_or("Область записи закрыта.")?;
     let hwnd = frame.hwnd().map_err(|error| error.to_string())?.0 as HWND;
     unsafe {
-        let mut client = RECT::default();
-        if GetClientRect(hwnd, &mut client) == 0 {
-            return Err(io::Error::last_os_error().to_string());
-        }
         if seconds == 0 {
             RemoveWindowSubclass(hwnd, Some(paint_countdown), 1);
         } else {
@@ -191,7 +200,7 @@ pub(super) fn set_recording_countdown(app: AppHandle, seconds: u8) -> Result<(),
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
         }
-        set_outline_region(hwnd, client.right, client.bottom, seconds != 0)?;
+        set_outline_region(hwnd, seconds != 0)?;
         RedrawWindow(
             hwnd,
             std::ptr::null(),
@@ -211,20 +220,27 @@ fn show_outline(hwnd: HWND, area: DesktopBounds) -> Result<(), String> {
         ));
     }
     exclude_from_capture(hwnd)?;
-    set_outline_region(hwnd, area.width, area.height, false)?;
+    crate::screenshots::position_overlay(hwnd, area)?;
+    set_outline_region(hwnd, false)?;
     unsafe {
         if SetWindowPos(
             hwnd,
             HWND_TOPMOST,
-            area.x,
-            area.y,
-            area.width,
-            area.height,
-            SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_SHOWWINDOW,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
         ) == 0
         {
             return Err(io::Error::last_os_error().to_string());
         }
+        RedrawWindow(
+            hwnd,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW,
+        );
     }
     Ok(())
 }
@@ -265,7 +281,6 @@ pub(super) async fn create(app: &AppHandle, area: DesktopBounds) -> Result<(), S
         WebviewUrl::App("index.html?recording-controls".into()),
     )
     .title("Управление записью")
-    .inner_size(PANEL_WIDTH, PANEL_HEIGHT)
     .visible(false)
     .focused(false)
     .decorations(false)
@@ -286,9 +301,19 @@ pub(super) async fn create(app: &AppHandle, area: DesktopBounds) -> Result<(), S
     Ok(())
 }
 
-pub(super) async fn show(window: &WebviewWindow, bounds: DesktopBounds) -> Result<(), String> {
+pub(super) async fn show(
+    window: &WebviewWindow,
+    area: DesktopBounds,
+    size: PhysicalSize<u32>,
+) -> Result<(), String> {
+    let bounds = panel_bounds(window, area, size)?;
     exclude_from_capture(window.hwnd().map_err(|error| error.to_string())?.0 as HWND)?;
-    crate::screenshots::place_overlay(window, bounds, true).await
+    crate::screenshots::place_overlay(window, bounds, true).await?;
+    window.set_focus().map_err(|error| error.to_string())?;
+    window
+        .as_ref()
+        .set_focus()
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

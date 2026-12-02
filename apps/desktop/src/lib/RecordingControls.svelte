@@ -11,6 +11,7 @@
   let remaining = $state(3)
   let seconds = $state(0)
   let failure = $state('')
+  let panel: HTMLDivElement
   let ticker: number
   let countdownRun = 0
   let disposed = false
@@ -18,7 +19,12 @@
   let timer = $derived(`${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`)
 
   onMount(() => {
-    void invoke<boolean>('show_recording_controls').then(saved => {
+    const bounds = panel.getBoundingClientRect()
+    const size = {
+      width: Math.ceil(bounds.width * window.devicePixelRatio),
+      height: Math.ceil(bounds.height * window.devicePixelRatio),
+    }
+    void invoke<boolean>('show_recording_controls', { size }).then(saved => {
       clearInterval(ticker)
       if (saved && !disposed) phase = 'saved'
     }).catch(reason => { if (!disposed) failure = String(reason) })
@@ -94,7 +100,7 @@
 </script>
 
 <svelte:window onkeydown={e => { if (e.key === 'Escape' && canCancel) void finish() }} />
-<div class="panel">
+<div class="panel" bind:this={panel}>
   {#if phase === 'saved'}
     <div class="saved" role="status"><Icon name="check" size={16}/> Запись сохранена</div>
   {:else}
@@ -130,7 +136,7 @@
 </div>
 
 <style>
-  .panel { height: 100%; padding: 5px 6px; border: 1px solid var(--field-border); background: var(--surface); color: var(--text); user-select: none; display: flex; flex-direction: column; justify-content: center; gap: 4px; }
+  .panel { width: 228px; min-height: 88px; padding: 5px 6px; border: 1px solid var(--field-border); background: var(--surface); color: var(--text); user-select: none; display: flex; flex-direction: column; justify-content: center; gap: 4px; }
   .row, .handle, label, .saved { display: flex; align-items: center; }
   .row { gap: 5px; }
   .handle { flex: 1; min-width: 0; height: 28px; gap: 6px; cursor: grab; touch-action: none; }

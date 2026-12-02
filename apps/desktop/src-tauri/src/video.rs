@@ -9,7 +9,7 @@ use std::{
     sync::{mpsc, Mutex},
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, PhysicalSize, State, WebviewWindow};
 use tokio::sync::{oneshot, watch};
 use windows::{
     core::{GUID, PCWSTR},
@@ -30,7 +30,7 @@ struct Session {
     saved: watch::Receiver<Option<bool>>,
     shown: Option<oneshot::Sender<Result<(), String>>>,
     begin: Option<oneshot::Sender<StartRecording>>,
-    panel: DesktopBounds,
+    area: DesktopBounds,
 }
 
 struct StartRecording {
@@ -81,14 +81,15 @@ pub(super) async fn stop_video_recording(app: AppHandle) -> Result<(), String> {
 pub(super) async fn show_recording_controls(
     window: WebviewWindow,
     state: State<'_, RecordingState>,
+    size: PhysicalSize<u32>,
 ) -> Result<bool, String> {
-    let (panel, mut saved, shown) = {
+    let (area, mut saved, shown) = {
         let mut guard = state.0.lock().map_err(|_| "Состояние записи недоступно.")?;
         let session = guard.as_mut().ok_or("Запись уже закрыта.")?;
-        (session.panel, session.saved.clone(), session.shown.take())
+        (session.area, session.saved.clone(), session.shown.take())
     };
     if let Some(shown) = shown {
-        let result = crate::recording_controls::show(&window, panel).await;
+        let result = crate::recording_controls::show(&window, area, size).await;
         let _ = shown.send(result.clone());
         result?;
     }
@@ -124,7 +125,6 @@ pub(super) async fn begin_video_recording(
 
 pub(super) async fn record(app: &AppHandle, area: DesktopBounds) -> Result<Option<String>, String> {
     let folder = CaptureFolder::Videos.resolve(app)?;
-    let panel = crate::recording_controls::panel_bounds(app, area)?;
     let state = app.state::<RecordingState>();
     let (stop, receiver) = mpsc::channel();
     let (finished, saved) = watch::channel(None);
@@ -140,7 +140,7 @@ pub(super) async fn record(app: &AppHandle, area: DesktopBounds) -> Result<Optio
             saved,
             shown: Some(shown),
             begin: Some(begin),
-            panel,
+            area,
         });
     }
     let result = async {

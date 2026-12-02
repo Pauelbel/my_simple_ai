@@ -8,11 +8,13 @@ use tauri::{
 };
 use tokio::sync::oneshot;
 use windows_sys::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, POINT, RECT},
     Graphics::Dwm::{DwmFlush, DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED},
+    Graphics::Gdi::ClientToScreen,
     UI::WindowsAndMessaging::{
-        SetWindowPos, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE,
-        SWP_NOZORDER, SWP_SHOWWINDOW,
+        GetClientRect, GetWindowRect, SetWindowPos, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
+        SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER,
+        SWP_SHOWWINDOW,
     },
 };
 
@@ -194,6 +196,55 @@ async fn select_area(
     receiver.await.map_err(|_| "Захват недоступен.".to_string())
 }
 
+// Both rectangles are expressed in physical desktop pixels.
+pub(super) fn overlay_rects(hwnd: HWND) -> Result<(RECT, DesktopBounds), String> {
+    let mut origin = POINT::default();
+    let mut client = RECT::default();
+    let mut outer = RECT::default();
+    unsafe {
+        if GetClientRect(hwnd, &mut client) == 0
+            || ClientToScreen(hwnd, &mut origin) == 0
+            || GetWindowRect(hwnd, &mut outer) == 0
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+    }
+    Ok((
+        outer,
+        DesktopBounds {
+            x: origin.x,
+            y: origin.y,
+            width: client.right,
+            height: client.bottom,
+        },
+    ))
+}
+
+pub(super) fn position_overlay(hwnd: HWND, bounds: DesktopBounds) -> Result<(), String> {
+    let position = |x, y, width, height| {
+        let flags =
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSENDCHANGING | SWP_NOCOPYBITS | SWP_FRAMECHANGED;
+        if unsafe { SetWindowPos(hwnd, null_mut(), x, y, width, height, flags) } == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(())
+    };
+    position(bounds.x, bounds.y, bounds.width, bounds.height)?;
+    // A monitor change can resize the window synchronously during SetWindowPos.
+    let (outer, client) = overlay_rects(hwnd)?;
+    if (client.x, client.y, client.width, client.height)
+        != (bounds.x, bounds.y, bounds.width, bounds.height)
+    {
+        position(
+            bounds.x + (outer.left - client.x),
+            bounds.y + (outer.top - client.y),
+            bounds.width + (outer.right - outer.left - client.width),
+            bounds.height + (outer.bottom - outer.top - client.height),
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) async fn place_overlay(
     overlay: &WebviewWindow,
     bounds: DesktopBounds,
@@ -207,22 +258,11 @@ pub(super) async fn place_overlay(
                 .hwnd()
                 .map_err(|error| error.to_string())
                 .and_then(|hwnd| {
-                    let mut flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSENDCHANGING;
-                    if show {
-                        flags |= SWP_SHOWWINDOW;
-                    }
-                    let positioned = unsafe {
-                        SetWindowPos(
-                            hwnd.0 as HWND,
-                            null_mut(),
-                            bounds.x,
-                            bounds.y,
-                            bounds.width,
-                            bounds.height,
-                            flags,
-                        )
-                    };
-                    if positioned == 0 {
+                    let hwnd = hwnd.0 as HWND;
+                    position_overlay(hwnd, bounds)?;
+                    let flags =
+                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+                    if show && unsafe { SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, flags) } == 0 {
                         return Err(std::io::Error::last_os_error().to_string());
                     }
                     Ok(())

@@ -3,6 +3,8 @@
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { onMount, tick } from 'svelte'
   import NotesSettings from './lib/NotesSettings.svelte'
+  import CaptureFolderSetting from './lib/CaptureFolderSetting.svelte'
+  import ScreenshotTools from './lib/ScreenshotTools.svelte'
   import ModelSettings from './lib/ModelSettings.svelte'
   import BrowserSettings from './lib/BrowserSettings.svelte'
   import Skills from './lib/Skills.svelte'
@@ -22,15 +24,15 @@
     moveFolder, relocatePath, updatesEnabled, type NoteSummary,
   } from './lib/bridge'
 
-  type Section = 'notes' | 'skills' | 'collections' | 'chat' | 'settings'
+  type Section = 'notes' | 'skills' | 'collections' | 'chat' | 'tools' | 'settings'
   const sectionTitles: Record<Section, string> = {
-    notes: 'Заметки', skills: 'Навыки', collections: 'Коллекции', chat: 'Чат', settings: 'Настройки',
+    notes: 'Заметки', skills: 'Навыки', collections: 'Коллекции', chat: 'Чат', tools: 'Тулы', settings: 'Настройки',
   }
   type FolderDrop = { target: string; position: 'before' | 'inside' | 'after' }
 
   let section: Section = $state('notes')
   let settingsBusy = $state(false)
-  let settingsTab = $state<'general' | 'models' | 'browser'>('general')
+  let settingsTab = $state<'general' | 'models' | 'browser' | 'screenshots'>('general')
   let browserSettings = $state<BrowserPreferences>({ ...defaultBrowserSettings, disabled: commands.map(command => command.kind) })
   let browserSettingsReady = $state(false)
   let browserSettingsError = $state('')
@@ -371,13 +373,37 @@
     }
   }
 
-  async function requestExit() {
+  let closing = false
+
+  async function closeApplication(hideToTray: boolean) {
+    if (closing || settingsBusy || openingNote || createBusy || deletingNote || updating) return
+    closing = true
+    const appWindow = getCurrentWindow()
     try {
-      await getCurrentWindow().close()
+      if (!(await persistLatest())) {
+        changeSection('notes')
+        if (browserAvailable && !hideToTray) {
+          await appWindow.show()
+          await appWindow.unminimize()
+          await appWindow.setFocus()
+        }
+        return
+      }
+      if (hideToTray) await appWindow.hide()
+      else {
+        if (browserAvailable) await invoke('stop_video_recording')
+        await appWindow.destroy()
+      }
     } catch {
       changeSection('notes')
-      errorMessage = 'Не удалось закрыть приложение.'
+      errorMessage = hideToTray ? 'Не удалось свернуть приложение в трей.' : 'Не удалось закрыть приложение.'
+    } finally {
+      closing = false
     }
+  }
+
+  function requestExit() {
+    return closeApplication(false)
   }
 
   async function updateNotesFolder(path: string) {
@@ -620,23 +646,14 @@
     }
     let disposed = false
     let updateTimer: ReturnType<typeof setInterval> | undefined
-    let closing = false
     const unlistenClose = desktop
       ? getCurrentWindow().onCloseRequested(async (event) => {
-        if (closing || settingsBusy || openingNote || createBusy || deletingNote || updating) {
-          event.preventDefault()
-          return
-        }
-        closing = true
-        try {
-          if (!(await persistLatest())) {
-            event.preventDefault()
-            changeSection('notes')
-          }
-        } finally {
-          closing = false
-        }
+        event.preventDefault()
+        await closeApplication(browserAvailable)
       }).catch(() => undefined)
+      : undefined
+    const unlistenTrayExit = browserAvailable
+      ? getCurrentWindow().listen('tray-exit-requested', requestExit).catch(() => undefined)
       : undefined
     void (async () => {
       try {
@@ -677,6 +694,7 @@
       disposed = true
       clearInterval(updateTimer)
       void unlistenClose?.then((unlisten) => unlisten?.())
+      void unlistenTrayExit?.then((unlisten) => unlisten?.())
       window.removeEventListener('keydown', shortcut, true)
     }
   })
@@ -707,6 +725,9 @@
           onclick={() => toggleSection('chat')}><Icon name="chat" size={17} /></button>
       {/if}
       {#if browserAvailable}
+        <button class:active={!browserOnly && section === 'tools'} class="rail-button" title="Тулы"
+          aria-label="Тулы" aria-current={!browserOnly && section === 'tools' ? 'true' : undefined}
+          onclick={() => toggleSection('tools')}><Icon name="screenshot" size={17} /></button>
         <button class:active={browserOpen} class="rail-button" title="Браузер" aria-label="Браузер"
           aria-expanded={browserOpen} onclick={toggleBrowser}><Icon name="globe" size={17} /></button>
       {/if}
@@ -758,6 +779,8 @@
             {#if browserAvailable}
               <button class="button" class:primary={settingsTab === 'browser'} aria-pressed={settingsTab === 'browser'}
                 disabled={settingsBusy || updating} onclick={() => settingsTab = 'browser'}>Чат и браузер</button>
+              <button class="button" class:primary={settingsTab === 'screenshots'} aria-pressed={settingsTab === 'screenshots'}
+                disabled={settingsBusy || updating} onclick={() => settingsTab = 'screenshots'}>Скриншоты и видео</button>
             {/if}
           </nav>
         {/if}
@@ -769,6 +792,11 @@
         {:else if browserAvailable && settingsTab === 'browser'}
           {#if browserSettingsError}<p class="status error" role="status">{browserSettingsError}</p>{/if}
           <BrowserSettings settings={browserSettings} onSave={saveBrowserPreferences} disabled={updating || !browserSettingsReady} />
+        {:else if browserAvailable && settingsTab === 'screenshots'}
+          <div class="settings-content capture-folders">
+            <CaptureFolderSetting kind="screenshots" disabled={updating} />
+            <CaptureFolderSetting kind="videos" disabled={updating} />
+          </div>
         {:else}
           <NotesSettings onChange={updateNotesFolder} {dark} onToggleTheme={toggleTheme} disabled={updating} bind:busy={settingsBusy} />
         {/if}
@@ -884,6 +912,9 @@
           {/if}
         </section>
       </div>
+    {/if}
+    {#if browserAvailable}
+      <ScreenshotTools active={!browserOnly && section === 'tools'} />
     {/if}
     {#if desktop}
       <Skills active={!browserOnly && section === 'skills'} fontSize={noteFontSize} onZoom={changeNoteFontSize} />

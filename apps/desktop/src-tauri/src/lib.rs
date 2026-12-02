@@ -8,12 +8,26 @@ use tauri::{Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use walkdir::WalkDir;
 
+#[cfg(windows)]
+mod capture_folders;
 mod chat;
 mod chat_images;
 #[cfg(windows)]
+mod click_highlight;
+#[cfg(windows)]
 mod model_key;
+#[cfg(windows)]
+mod recording_controls;
+#[cfg(windows)]
+mod screen_pixels;
+#[cfg(windows)]
+mod screenshots;
 mod skills;
+#[cfg(windows)]
+mod tray;
 mod updates;
+#[cfg(windows)]
+mod video;
 
 struct AppState {
     notes_root: Mutex<PathBuf>,
@@ -514,6 +528,9 @@ pub fn run() {
             let window = app.get_webview_window("main");
             if let Some(window) = window {
                 let _ = window.show();
+                if window.is_minimized().unwrap_or(false) {
+                    let _ = window.unminimize();
+                }
                 let _ = window.set_focus();
             }
         }))
@@ -522,6 +539,10 @@ pub fn run() {
         .manage(chat::ModelClient::new().expect("failed to initialize model HTTP client"))
         .manage(updates::PendingUpdate::default())
         .setup(|app| {
+            #[cfg(windows)]
+            app.manage(screenshots::CaptureState::default());
+            #[cfg(windows)]
+            app.manage(video::RecordingState::default());
             if app.config().plugins.0.contains_key("updater") {
                 app.handle()
                     .plugin(tauri_plugin_updater::Builder::new().build())?;
@@ -542,9 +563,33 @@ pub fn run() {
                 notes_root: Mutex::new(root),
                 pending_notes_root: Mutex::new(None),
             });
+            #[cfg(windows)]
+            tray::install(app)?;
             Ok(())
         })
         .invoke_handler(|invoke| {
+            #[cfg(windows)]
+            if invoke.message.webview().label() == recording_controls::CONTROLS {
+                let handle: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+                    video::show_recording_controls,
+                    video::begin_video_recording,
+                    video::stop_video_recording,
+                    recording_controls::set_recording_countdown,
+                    recording_controls::drag_recording_controls,
+                ];
+                return handle(invoke);
+            }
+            #[cfg(windows)]
+            if invoke.message.webview().label() == screenshots::OVERLAY {
+                let handle: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+                    screenshots::screenshot_selection_frame,
+                    screenshots::screenshot_selection_ready,
+                    screenshots::finish_screenshot_selection,
+                    screenshots::confirm_recording_area,
+                    screenshots::save_screenshot,
+                ];
+                return handle(invoke);
+            }
             if invoke.message.webview().label() != "main" {
                 return false;
             }
@@ -589,6 +634,24 @@ pub fn run() {
                 browser::settings::load_browser_settings,
                 #[cfg(windows)]
                 browser::settings::save_browser_settings,
+                #[cfg(windows)]
+                screenshots::capture_screenshot,
+                #[cfg(windows)]
+                screenshots::record_screen_video,
+                #[cfg(windows)]
+                video::stop_video_recording,
+                #[cfg(windows)]
+                video::open_videos_folder,
+                #[cfg(windows)]
+                video::videos_folder,
+                #[cfg(windows)]
+                video::choose_videos_folder,
+                #[cfg(windows)]
+                screenshots::screenshots_folder,
+                #[cfg(windows)]
+                screenshots::choose_screenshots_folder,
+                #[cfg(windows)]
+                screenshots::open_screenshots_folder,
             ];
             handle(invoke)
         })

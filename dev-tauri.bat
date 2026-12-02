@@ -32,6 +32,18 @@ set "CARGO_BUILD_JOBS=12"
 set "CARGO_TERM_PROGRESS_WHEN=never"
 cd /d "%~dp0apps\desktop" || exit /b 1
 
+if not "%~1"=="" goto :start_dev
+set "DEV_EXE=%CARGO_TARGET_DIR%\debug\my-simple-ai.exe"
+if not exist "%DEV_EXE%" goto :start_dev
+powershell.exe -NoProfile -NonInteractive -Command ^
+  "if (-not (Get-Process -Name my-simple-ai -ErrorAction SilentlyContinue | Where-Object Path -eq $env:DEV_EXE)) { exit 1 };" ^
+  "try { $url = (Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).build.devUrl; $page = Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 -Uri $url -ErrorAction Stop; if ($page.Content.Contains('/@vite/client')) { exit 0 } } catch {}; exit 1"
+if errorlevel 1 goto :start_dev
+echo My Simple AI [DEV] is already running. Opening its window.
+"%DEV_EXE%"
+exit /b %ERRORLEVEL%
+
+:start_dev
 if not exist "node_modules\@tauri-apps\cli\tauri.js" (
   if exist "%TOOLS%\npm\bin\npm-cli.js" (
     node "%TOOLS%\npm\bin\npm-cli.js" ci

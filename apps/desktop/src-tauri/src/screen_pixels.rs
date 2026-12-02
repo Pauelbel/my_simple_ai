@@ -44,6 +44,14 @@ pub(super) struct ScreenPixels {
 }
 
 impl ScreenPixels {
+    pub fn dc(&self) -> HDC {
+        self.memory
+    }
+
+    pub fn pixels(&self) -> &[u8] {
+        unsafe { slice::from_raw_parts(self.pixels, self.length) }
+    }
+
     pub fn new(bounds: DesktopBounds) -> Result<Self, String> {
         let count = i64::from(bounds.width) * i64::from(bounds.height);
         if bounds.width <= 0 || bounds.height <= 0 || count > 64_000_000 {
@@ -108,7 +116,7 @@ impl ScreenPixels {
                 self.draw_cursor();
             }
             GdiFlush();
-            Ok(slice::from_raw_parts(self.pixels, self.length))
+            Ok(self.pixels())
         }
     }
 

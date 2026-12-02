@@ -6,9 +6,18 @@
   type Rectangle = Point & { width: number; height: number }
   let preview = $state('')
   let image = $state<HTMLImageElement>()
-  let start = $state<Point>()
-  let end = $state<Point>()
-  let selected = $state<Rectangle>()
+  const params = new URLSearchParams(location.search)
+  const crop: Rectangle = {
+    x: Number(params.get('x')), y: Number(params.get('y')),
+    width: Number(params.get('w')), height: Number(params.get('h')),
+  }
+  let viewportWidth = $state(innerWidth)
+  let viewportHeight = $state(innerHeight)
+  let desktop = $state<{ width: number; height: number }>()
+  const selected = $derived(desktop && {
+    x: crop.x * viewportWidth / desktop.width, y: crop.y * viewportHeight / desktop.height,
+    width: crop.width * viewportWidth / desktop.width, height: crop.height * viewportHeight / desktop.height,
+  })
   let canvas = $state<HTMLCanvasElement>()
   let toolbarWidth = $state(0)
   let toolbarHeight = $state(0)
@@ -21,13 +30,7 @@
   let stroke: { id: number; point: Point; midpoint: Point } | undefined
   let finishing = false
   let failure = $state('')
-  const rectangle = $derived(selected ?? (start && end && {
-    x: Math.min(start.x, end.x),
-    y: Math.min(start.y, end.y),
-    width: Math.abs(start.x - end.x),
-    height: Math.abs(start.y - end.y),
-  }))
-  const toolbarX = $derived(selected ? Math.max(8, Math.min(selected.x, innerWidth - toolbarWidth - 8)) : 8)
+  const toolbarX = $derived(selected ? Math.max(8, Math.min(selected.x, viewportWidth - toolbarWidth - 8)) : 8)
   const toolbarY = $derived(selected ? Math.max(8, selected.y - toolbarHeight - 8) : 8)
   const arrowWidth = $derived(canvas && selected ? arrowThickness * canvas.width / selected.width : arrowThickness)
   const arrowPreview = $derived(arrow ? arrowPath(arrow.from, arrow.to, arrowWidth) : '')
@@ -40,7 +43,15 @@
       await tick()
       if (!image) throw new Error('Не удалось открыть снимок.')
       await image.decode()
-      if (!disposed) await invoke('screenshot_selection_ready', { error: null })
+      if (disposed) return
+      desktop = { width: image.naturalWidth, height: image.naturalHeight }
+      await tick()
+      if (!canvas) throw new Error('Редактор недоступен.')
+      canvas.width = crop.width
+      canvas.height = crop.height
+      canvas.getContext('2d')!.drawImage(image, crop.x, crop.y, crop.width, crop.height, 0, 0, crop.width, crop.height)
+      canvas.focus({ preventScroll: true })
+      await invoke('screenshot_selection_ready', { error: null })
     }).catch(error => {
       if (!disposed) void invoke('screenshot_selection_ready', { error: String(error) })
         .catch(reason => { failure = String(reason) })
@@ -50,53 +61,6 @@
       if (preview) URL.revokeObjectURL(preview)
     }
   })
-
-  function point(event: PointerEvent): Point {
-    return {
-      x: Math.min(innerWidth, Math.max(0, event.clientX)),
-      y: Math.min(innerHeight, Math.max(0, event.clientY)),
-    }
-  }
-
-  function begin(event: PointerEvent) {
-    if (event.button !== 0 || !image?.naturalWidth || finishing || selected || start) return
-    if (!(event.currentTarget instanceof HTMLElement)) return
-    event.currentTarget.setPointerCapture(event.pointerId)
-    start = end = point(event)
-  }
-
-  async function select(event: PointerEvent) {
-    if (!start || selected) return
-    end = point(event)
-    const area = rectangle
-    start = end = undefined
-    const source = image
-    if (!source || !area || area.width < 2 || area.height < 2) return
-    const sx = source.naturalWidth / innerWidth
-    const sy = source.naturalHeight / innerHeight
-    const x = Math.floor(area.x * sx)
-    const y = Math.floor(area.y * sy)
-    const width = Math.min(source.naturalWidth, Math.ceil((area.x + area.width) * sx)) - x
-    const height = Math.min(source.naturalHeight, Math.ceil((area.y + area.height) * sy)) - y
-    if (new URLSearchParams(location.search).has('video')) {
-      if (finishing) return
-      finishing = true
-      try {
-        await invoke('confirm_recording_area', { area: { x, y, width, height } })
-      } catch (error) {
-        failure = String(error)
-        finishing = false
-      }
-      return
-    }
-    selected = area
-    await tick()
-    if (!canvas) return
-    canvas.width = width
-    canvas.height = height
-    canvas.getContext('2d')!.drawImage(source, x, y, width, height, 0, 0, width, height)
-    canvas.focus({ preventScroll: true })
-  }
 
   async function close() {
     if (finishing) return
@@ -251,18 +215,10 @@
   }
 </script>
 
-<svelte:window onkeydown={shortcut}
-  onpointermove={(event) => { if (start) end = point(event) }}
-  onpointerup={select}
-  onpointercancel={() => { start = end = undefined }} />
+<svelte:window onkeydown={shortcut} bind:innerWidth={viewportWidth} bind:innerHeight={viewportHeight} />
 
-<div class="selection-surface" class:editing={selected} class:has-region={rectangle && rectangle.width > 0 && rectangle.height > 0}
-  role="presentation" onpointerdown={begin}>
+<div class="selection-surface">
   {#if preview}<img bind:this={image} src={preview} alt="" draggable="false" />{/if}
-  {#if rectangle}
-    <div class="selection-border" style:left={rectangle.x + 'px'} style:top={rectangle.y + 'px'}
-      style:width={rectangle.width + 'px'} style:height={rectangle.height + 'px'}></div>
-  {/if}
   {#if failure && !selected}<div class="editor-status error" role="status">{failure}</div>{/if}
   {#if selected}
     <canvas bind:this={canvas} class:drawing={tool} tabindex="0" aria-label="Редактор снимка"
@@ -299,13 +255,9 @@
 </div>
 
 <style>
-  .selection-surface { position: fixed; inset: 0; cursor: crosshair; touch-action: none; user-select: none; }
-  .selection-surface.editing { cursor: default; }
-  img { position: absolute; width: 100%; height: 100%; pointer-events: none; }
-  .selection-surface:not(.has-region)::after { content: ''; position: absolute; inset: 0; background: rgb(45 46 48 / 22%); pointer-events: none; }
-  .selection-border { position: absolute; border: 2px solid #ffdf00; box-shadow: inset 0 0 0 1px #171717, 0 0 0 1px #171717, 0 0 0 200vmax #0006; pointer-events: none; }
-  .editing .selection-border { border: 0; box-shadow: 0 0 0 2px #ffdf00, 0 0 0 3px #171717, 0 0 0 200vmax #0006; }
-  canvas { position: absolute; display: block; outline: none; }
+  .selection-surface { position: fixed; inset: 0; touch-action: none; user-select: none; }
+  img { position: absolute; width: 100%; height: 100%; filter: brightness(0.4); pointer-events: none; }
+  canvas { position: absolute; display: block; outline: 1px solid white; }
   canvas.drawing { cursor: crosshair; }
   .arrow-preview { position: absolute; pointer-events: none; overflow: hidden; }
   .editor-toolbar { position: absolute; display: grid; grid-template-columns: repeat(4, 88px) minmax(0, auto); gap: 5px; width: max-content; max-width: calc(100vw - 16px); padding: 5px; border: 1px solid #444; border-radius: 7px; background: #202122; }

@@ -585,7 +585,6 @@ pub fn run() {
                     screenshots::screenshot_selection_frame,
                     screenshots::screenshot_selection_ready,
                     screenshots::finish_screenshot_selection,
-                    screenshots::confirm_recording_area,
                     screenshots::save_screenshot,
                 ];
                 return handle(invoke);

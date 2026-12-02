@@ -1,5 +1,7 @@
+mod picker;
+
 use crate::capture_folders::CaptureFolder;
-use crate::screen_pixels::{DesktopBounds, ScreenPixels};
+use crate::screen_pixels::DesktopBounds;
 use std::{io::Write, mem::size_of, path::PathBuf, ptr::null_mut, sync::Mutex, time::Duration};
 use tauri::{
     ipc::{InvokeBody, Request, Response},
@@ -9,7 +11,7 @@ use tauri::{
 use tokio::sync::oneshot;
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
-    Graphics::Dwm::{DwmFlush, DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED},
+    Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED},
     Graphics::Gdi::ClientToScreen,
     UI::WindowsAndMessaging::{
         GetClientRect, GetWindowRect, SetWindowPos, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
@@ -36,54 +38,12 @@ const MAX_PIXELS: usize = 64_000_000;
 #[derive(Default)]
 pub struct CaptureState {
     active: tokio::sync::Mutex<()>,
-    selection: Mutex<Option<Selection>>,
+    editor: Mutex<Option<Editor>>,
 }
 
-struct Selection {
-    hide_main: bool,
-    video: bool,
-    frame_requested: bool,
-    bounds: Option<DesktopBounds>,
+struct Editor {
+    bitmap: Option<Vec<u8>>,
     ready: Option<oneshot::Sender<Result<(), String>>>,
-    result: Option<oneshot::Sender<Option<DesktopBounds>>>,
-}
-
-struct Frame {
-    x: i32,
-    y: i32,
-    width: usize,
-    height: usize,
-    pixels: Vec<u8>,
-}
-
-impl Frame {
-    fn capture() -> Result<Self, String> {
-        let bounds = DesktopBounds::desktop();
-        let mut screen = ScreenPixels::new(bounds)?;
-        let pixels = screen.read(false)?.to_vec();
-        Ok(Self {
-            x: bounds.x,
-            y: bounds.y,
-            width: bounds.width as usize,
-            height: bounds.height as usize,
-            pixels,
-        })
-    }
-
-    fn bitmap(&self) -> Vec<u8> {
-        let size = self.pixels.len();
-        let mut bitmap = vec![0; 54];
-        bitmap[0..2].copy_from_slice(b"BM");
-        bitmap[2..6].copy_from_slice(&((54 + size) as u32).to_le_bytes());
-        bitmap[10..14].copy_from_slice(&54u32.to_le_bytes());
-        bitmap[14..18].copy_from_slice(&40u32.to_le_bytes());
-        bitmap[18..22].copy_from_slice(&(self.width as i32).to_le_bytes());
-        bitmap[22..26].copy_from_slice(&(-(self.height as i32)).to_le_bytes());
-        bitmap[26..28].copy_from_slice(&1u16.to_le_bytes());
-        bitmap[28..30].copy_from_slice(&32u16.to_le_bytes());
-        bitmap.extend_from_slice(&self.pixels);
-        bitmap
-    }
 }
 
 #[tauri::command]
@@ -113,18 +73,25 @@ async fn capture(app: AppHandle, video: bool) -> Result<Option<String>, String> 
     if hide_main {
         main_transitions(true);
     }
-    let selection = select_area(&app, &state, hide_main, video).await;
-    if let Some(window) = app.get_webview_window(OVERLAY) {
-        let _ = window.destroy();
+    let result = async {
+        if hide_main {
+            set_main_visible(&main, false).await?;
+        }
+        let picker::Session { choice, closed } = picker::open(&app, video).await?;
+        let selection = match choice.await {
+            Ok(choice) if video => Ok(Some(choice.area)),
+            Ok(choice) => edit_screenshot(&app, &state, choice, closed)
+                .await
+                .map(|_| None),
+            Err(_) => Ok(None), // Esc or a display configuration change.
+        };
+        picker::close(&app).await?;
+        match selection? {
+            Some(area) => crate::video::record(&app, area).await,
+            None => Ok(None),
+        }
     }
-    if let Ok(mut selection) = state.selection.lock() {
-        *selection = None;
-    }
-    let result = match selection {
-        Ok(Some(area)) => crate::video::record(&app, area).await,
-        Ok(None) => Ok(None),
-        Err(error) => Err(error),
-    };
+    .await;
     if !hide_main {
         return result;
     }
@@ -137,63 +104,80 @@ async fn capture(app: AppHandle, video: bool) -> Result<Option<String>, String> 
     result
 }
 
-async fn select_area(
+async fn edit_screenshot(
     app: &AppHandle,
     state: &CaptureState,
-    hide_main: bool,
-    video: bool,
-) -> Result<Option<DesktopBounds>, String> {
-    let (ready_sender, ready_receiver) = oneshot::channel();
-    let (sender, receiver) = oneshot::channel();
-    *state.selection.lock().map_err(|_| "Захват недоступен.")? = Some(Selection {
-        hide_main,
-        video,
-        frame_requested: false,
-        bounds: None,
-        ready: Some(ready_sender),
-        result: Some(sender),
+    choice: picker::Choice,
+    picker_closed: oneshot::Receiver<()>,
+) -> Result<(), String> {
+    let d = choice.desktop;
+    let a = choice.area;
+    let url = format!(
+        "index.html?screenshot-selection&x={}&y={}&w={}&h={}",
+        a.x - d.x,
+        a.y - d.y,
+        a.width,
+        a.height
+    );
+    let (ready, loaded) = oneshot::channel();
+    let (done, finished) = oneshot::channel::<()>();
+    *state.editor.lock().map_err(|_| "Редактор недоступен.")? = Some(Editor {
+        bitmap: choice.bitmap,
+        ready: Some(ready),
     });
-    let url = if video {
-        "index.html?screenshot-selection&video"
-    } else {
-        "index.html?screenshot-selection"
-    };
-    let overlay = WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::App(url.into()))
-        .title("Выделение области экрана")
-        .visible(false)
-        .decorations(false)
-        .shadow(false)
-        .resizable(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .build()
-        .map_err(|error| error.to_string())?;
-    if let Ok(hwnd) = overlay.hwnd() {
-        disable_transitions(hwnd.0 as HWND, true);
-    }
-    let overlay_app = app.clone();
-    overlay.on_window_event(move |event| {
-        if matches!(
-            event,
-            WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
-        ) {
-            let _ = finish_screenshot_selection(overlay_app.state());
+    let result = async {
+        let editor = WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::App(url.into()))
+            .title("Редактор снимка")
+            .visible(false)
+            .focused(false)
+            .decorations(false)
+            .shadow(false)
+            .resizable(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .build()
+            .map_err(|e| e.to_string())?;
+        let done = Mutex::new(Some(done));
+        editor.on_window_event(move |event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                if let Ok(mut done) = done.lock() {
+                    done.take();
+                }
+            }
+        });
+        if let Ok(hwnd) = editor.hwnd() {
+            disable_transitions(hwnd.0 as HWND, true);
         }
-    });
-    tokio::time::timeout(Duration::from_secs(15), ready_receiver)
-        .await
-        .map_err(|_| "Окно выделения не загрузилось вовремя.".to_string())?
-        .map_err(|_| "Окно выделения недоступно.".to_string())??;
-    let bounds = state
-        .selection
-        .lock()
-        .map_err(|_| "Захват недоступен.")?
-        .as_ref()
-        .and_then(|selection| selection.bounds)
-        .ok_or("Границы рабочего стола недоступны.")?;
-    place_overlay(&overlay, bounds, true).await?;
-    overlay.set_focus().map_err(|error| error.to_string())?;
-    receiver.await.map_err(|_| "Захват недоступен.".to_string())
+        let load = async {
+            place_overlay(&editor, d, false).await?;
+            tokio::time::timeout(Duration::from_secs(15), loaded)
+                .await
+                .map_err(|_| "Редактор не загрузился вовремя.")?
+                .map_err(|_| "Редактор закрыт.")??;
+            place_overlay(&editor, d, true).await?;
+            editor.set_focus().map_err(|e| e.to_string())
+        };
+        // Keep the native selection visible and cancellable until the editor is ready to take over.
+        let mut finished = finished;
+        let abandoned = futures_util::future::select(picker_closed, &mut finished);
+        match futures_util::future::select(Box::pin(load), Box::pin(abandoned)).await {
+            futures_util::future::Either::Left((result, abandoned)) => {
+                result?;
+                // Only the editor should remain after the handoff.
+                drop(abandoned);
+                picker::close(app).await?;
+                let _ = finished.await;
+            }
+            futures_util::future::Either::Right(_) => {}
+        }
+        Ok(())
+    }
+    .await;
+    if let Some(editor) = app.get_webview_window(OVERLAY) {
+        let _ = editor.destroy();
+    }
+    *state.editor.lock().map_err(|_| "Редактор недоступен.")? = None;
+    result
 }
 
 // Both rectangles are expressed in physical desktop pixels.
@@ -276,46 +260,15 @@ pub(super) async fn place_overlay(
 }
 
 #[tauri::command]
-pub async fn screenshot_selection_frame(app: AppHandle) -> Result<Response, String> {
-    let state = app.state::<CaptureState>();
-    let hide_main = {
-        let mut selection = state.selection.lock().map_err(|_| "Захват недоступен.")?;
-        let selection = selection.as_mut().ok_or("Захват недоступен.")?;
-        if selection.frame_requested {
-            return Err("Снимок для выделения уже запрошен.".into());
-        }
-        selection.frame_requested = true;
-        selection.hide_main
-    };
-
-    if hide_main {
-        let main = app
-            .get_window("main")
-            .ok_or("Окно приложения недоступно.")?;
-        set_main_visible(&main, false).await?;
-    }
-
-    let frame = tauri::async_runtime::spawn_blocking(|| {
-        if unsafe { DwmFlush() } < 0 {
-            std::thread::sleep(Duration::from_millis(180));
-        }
-        Frame::capture()
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    let bounds = DesktopBounds {
-        x: frame.x,
-        y: frame.y,
-        width: frame.width as i32,
-        height: frame.height as i32,
-    };
-    let overlay = app
-        .get_webview_window(OVERLAY)
-        .ok_or("Окно выделения недоступно.")?;
-    place_overlay(&overlay, bounds, false).await?;
-    let mut selection = state.selection.lock().map_err(|_| "Захват недоступен.")?;
-    selection.as_mut().ok_or("Захват недоступен.")?.bounds = Some(bounds);
-    Ok(Response::new(frame.bitmap()))
+pub fn screenshot_selection_frame(state: State<'_, CaptureState>) -> Result<Response, String> {
+    state
+        .editor
+        .lock()
+        .map_err(|_| "Редактор недоступен.")?
+        .as_mut()
+        .and_then(|e| e.bitmap.take())
+        .map(Response::new)
+        .ok_or_else(|| "Снимок недоступен.".into())
 }
 
 async fn set_main_visible(main: &Window, visible: bool) -> Result<(), String> {
@@ -350,60 +303,21 @@ pub fn screenshot_selection_ready(
     state: State<'_, CaptureState>,
     error: Option<String>,
 ) -> Result<(), String> {
-    let mut selection = state.selection.lock().map_err(|_| "Захват недоступен.")?;
-    if let Some(sender) = selection
+    if let Some(send) = state
+        .editor
+        .lock()
+        .map_err(|_| "Редактор недоступен.")?
         .as_mut()
-        .and_then(|selection| selection.ready.take())
+        .and_then(|e| e.ready.take())
     {
-        let _ = sender.send(error.map_or(Ok(()), Err));
+        let _ = send.send(error.map_or(Ok(()), Err));
     }
     Ok(())
 }
 
 #[tauri::command]
-pub fn finish_screenshot_selection(state: State<'_, CaptureState>) -> Result<(), String> {
-    let mut selection = state.selection.lock().map_err(|_| "Захват недоступен.")?;
-    if let Some(selection) = selection.as_mut() {
-        if let Some(sender) = selection.ready.take() {
-            let _ = sender.send(Err("Окно выделения было закрыто.".into()));
-        }
-        if let Some(sender) = selection.result.take() {
-            let _ = sender.send(None);
-        }
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub fn confirm_recording_area(
-    state: State<'_, CaptureState>,
-    area: DesktopBounds,
-) -> Result<(), String> {
-    let mut guard = state.selection.lock().map_err(|_| "Захват недоступен.")?;
-    let selection = guard
-        .as_mut()
-        .filter(|s| s.video)
-        .ok_or("Запись не запрошена.")?;
-    let desktop = selection.bounds.ok_or("Рабочий стол недоступен.")?;
-    if area.width < 16
-        || area.height < 16
-        || area.x < 0
-        || area.y < 0
-        || area.x > desktop.width - area.width
-        || area.y > desktop.height - area.height
-    {
-        return Err("Выделите область размером хотя бы 16 × 16 пикселей.".into());
-    }
-    let bounds = DesktopBounds {
-        x: desktop.x + area.x,
-        y: desktop.y + area.y,
-        width: area.width & !1,
-        height: area.height & !1,
-    };
-    if let Some(sender) = selection.result.take() {
-        let _ = sender.send(Some(bounds));
-    }
-    Ok(())
+pub async fn finish_screenshot_selection(window: WebviewWindow) -> Result<(), String> {
+    window.destroy().map_err(|e| e.to_string())
 }
 
 #[tauri::command]

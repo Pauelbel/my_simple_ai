@@ -19,12 +19,13 @@
   import type { ChatTemperature, ModelConfig, ModelSelection } from './model-config'
   import { shortModelName } from './model-label'
 
-  let { active, browserOpen, browserPageOpen, browserTabId, browserSettings, selection, config, onSaveConfig, onOpenLink }: {
+  let { active, browserOpen, browserPageOpen, browserTabId, browserSettings, systemPrompt, selection, config, onSaveConfig, onOpenLink }: {
     active: boolean
     browserOpen: boolean
     browserPageOpen: boolean
     browserTabId: string
     browserSettings: BrowserSettings
+    systemPrompt: string | undefined
     selection: ModelSelection | null
     config: ModelConfig
     onSaveConfig: (next: ModelConfig) => Promise<void>
@@ -96,7 +97,8 @@
   let quickRequest = $derived(!draftImages.length && isBrowserRequest(draft.trim()))
   let localSteps = $derived(quickRequest ? parseBrowserSteps(draft.trim()) : null)
   let localIntent = $derived(Boolean(localSteps) || (!selection && quickRequest))
-  let canSend = $derived((draft.trim() || draftImages.length) && !sending && !modelChanging && conversation && !adding[conversation.id] && (localIntent || selection !== null))
+  let canSend = $derived((draft.trim() || draftImages.length) && !sending && !modelChanging && conversation && !adding[conversation.id]
+    && (localIntent || (selection !== null && systemPrompt !== undefined)))
 
   let estimated = $derived(
     messages.reduce((total, message) => total + (forConnection(message, selection) ? estimateTokens(message.content) : 0), 0)
@@ -381,6 +383,7 @@
     }
     const currentSelection = selection
     const requestTemperature = temperature
+    const requestPrompt = systemPrompt?.trim() ? systemPrompt : ''
     if (!local && !currentSelection) return
     const question: Message = local ? { role: 'user', content, local: true }
       : { role: 'user', content, modelScope: currentScope, images: [...draftImages] }
@@ -434,7 +437,7 @@
           await new Promise(resolve => window.setTimeout(resolve, 750))
           return current()
         }
-        const requestModel = async (system?: string, observation?: string, previous?: string, retry = false) => {
+        const requestModel = async (taskInstructions?: string, observation?: string, previous?: string, retry = false) => {
           if (++iterations > 32) throw new Error('Достигнут лимит обращений к модели.')
           if (remainingTokens <= 0) throw new Error('Достигнут общий лимит токенов ответа.')
           const maxOutputTokens = Math.min(4096, remainingTokens)
@@ -444,13 +447,20 @@
           live.modelRequest = modelRequest
           const last = context[context.length - 1]
           const correction = 'Начни ответ заново и кратко. Избегай повторяющихся фрагментов.'
-          const messages = !system ? (retry ? [...context.slice(0, -1), { ...last, content: last.content + '\n\n' + correction }] : context) : previous ? [
-            { role: 'system', content: system }, ...context, { role: 'assistant', content: previous },
-            { role: 'user', content: 'Результат шага и текущее состояние приложения. Продолжи исходную задачу.\n' + observation },
-          ] : [
-            { role: 'system', content: retry ? system + '\n' + correction : system }, ...context.slice(0, -1),
-            { ...last, content: last.content + '\n\nСостояние приложения (JSON):\n' + observation },
+          const instructions = taskInstructions && retry ? taskInstructions + '\n' + correction : taskInstructions ?? requestPrompt
+          const messages = [
+            ...(instructions ? [{ role: 'system', content: instructions }] : []),
+            ...context.slice(0, -1),
           ]
+          if (taskInstructions && previous) {
+            messages.push(last, { role: 'assistant', content: previous },
+              { role: 'user', content: 'Результат шага и текущее состояние приложения. Продолжи исходную задачу.\n' + observation })
+          } else {
+            let content = last.content
+            if (taskInstructions) content += '\n\nСостояние приложения (JSON):\n' + observation
+            else if (retry) content += '\n\n' + correction
+            messages.push({ ...last, content })
+          }
           const progress = new Channel<ModelProgress>()
           progress.onmessage = (event) => {
             if (!current() || live.modelRequest !== modelRequest) {
@@ -463,7 +473,7 @@
             else if (event.kind === 'activity' && !live.text) live.stage = 'Получаю данные от модели, жду текст'
             else if (event.kind === 'delta') {
               live.stage = 'Модель генерирует ответ'
-              if (system) return
+              if (taskInstructions) return
               const preview = active && conversation?.id === id && live.expanded ? livePreview : undefined
               const follow = preview && preview.scrollHeight - preview.scrollTop - preview.clientHeight < 32
               live.text += event.text
@@ -472,8 +482,8 @@
           }
           try {
             const reply = await invoke<ModelReply>('model_chat', { connection, model, messages,
-              temperature: retry ? 0 : system ? Math.min(requestTemperature, 0.3) : requestTemperature,
-              structured: Boolean(system), maxOutputTokens, requestId: modelRequest, progress })
+              temperature: retry ? 0 : taskInstructions ? Math.min(requestTemperature, 0.3) : requestTemperature,
+              structured: Boolean(taskInstructions), maxOutputTokens, requestId: modelRequest, progress })
             if (reply.usage?.output != null) remainingTokens += Math.max(0, maxOutputTokens - reply.usage.output)
             return reply
           } finally {
@@ -497,6 +507,7 @@
         if (useBrowser || catalog.length || runRequirements) {
           let usage: TokenUsage | null = null
           const content = await runChatTask({
+            systemPrompt: requestPrompt,
             browser: useBrowser ? { settings: browserSettingsForTask(settings, intent), step: execute } : undefined,
             inspectPage,
             draftsTest: requestsTestDraft(intent),

@@ -7,6 +7,8 @@
   import ScreenshotTools from './lib/ScreenshotTools.svelte'
   import ModelSettings from './lib/ModelSettings.svelte'
   import BrowserSettings from './lib/BrowserSettings.svelte'
+  import SystemPromptSettings from './lib/SystemPromptSettings.svelte'
+  import { defaultSystemPrompt, loadSystemPrompt, saveSystemPrompt } from './lib/chat-prompt'
   import Skills from './lib/Skills.svelte'
   import { commands, defaultBrowserSettings, loadBrowserSettings, saveBrowserSettings, type BrowserSettings as BrowserPreferences } from './lib/browser-settings'
   import { parseModelConfig, readModelConfig, selectModel, writeModelConfig, type ModelConfig } from './lib/model-config'
@@ -36,6 +38,17 @@
   let browserSettings = $state<BrowserPreferences>({ ...defaultBrowserSettings, disabled: commands.map(command => command.kind) })
   let browserSettingsReady = $state(false)
   let browserSettingsError = $state('')
+  let systemPrompt = $state<string>()
+  let systemPromptError = $state('')
+
+  async function applySystemPrompt(prompt: string) {
+    settingsBusy = true
+    try {
+      await saveSystemPrompt(prompt)
+      systemPrompt = prompt
+      systemPromptError = ''
+    } finally { settingsBusy = false }
+  }
 
   async function saveBrowserPreferences(settings: BrowserPreferences) {
     settingsBusy = true
@@ -65,6 +78,10 @@
 
   onMount(() => {
     if (!desktop) { modelConfigReady = true; return }
+    void loadSystemPrompt().then(prompt => { systemPrompt = prompt }).catch(error => {
+      systemPromptError = 'Не удалось прочитать системный промпт. Используется значение по умолчанию. ' + String(error)
+      systemPrompt = defaultSystemPrompt
+    })
     if (browserAvailable) void loadBrowserSettings().then(settings => {
       browserSettings = settings
       browserSettingsReady = true
@@ -776,9 +793,9 @@
               disabled={settingsBusy || updating} onclick={() => settingsTab = 'general'}>Общие</button>
             <button class="button" class:primary={settingsTab === 'models'} aria-pressed={settingsTab === 'models'}
               disabled={settingsBusy || updating} onclick={() => settingsTab = 'models'}>Модели</button>
+            <button class="button" class:primary={settingsTab === 'browser'} aria-pressed={settingsTab === 'browser'}
+              disabled={settingsBusy || updating} onclick={() => settingsTab = 'browser'}>Чат и браузер</button>
             {#if browserAvailable}
-              <button class="button" class:primary={settingsTab === 'browser'} aria-pressed={settingsTab === 'browser'}
-                disabled={settingsBusy || updating} onclick={() => settingsTab = 'browser'}>Чат и браузер</button>
               <button class="button" class:primary={settingsTab === 'screenshots'} aria-pressed={settingsTab === 'screenshots'}
                 disabled={settingsBusy || updating} onclick={() => settingsTab = 'screenshots'}>Скриншоты и видео</button>
             {/if}
@@ -789,9 +806,17 @@
           {#if modelConfigReady}
             <ModelSettings config={modelConfig} onSave={saveModelConfig} bind:busy={settingsBusy} disabled={updating} />
           {/if}
-        {:else if browserAvailable && settingsTab === 'browser'}
-          {#if browserSettingsError}<p class="status error" role="status">{browserSettingsError}</p>{/if}
-          <BrowserSettings settings={browserSettings} onSave={saveBrowserPreferences} disabled={updating || !browserSettingsReady} />
+        {:else if desktop && settingsTab === 'browser'}
+          <div class="settings-content chat-settings">
+            {#if systemPromptError}<p class="status error" role="status">{systemPromptError}</p>{/if}
+            {#if systemPrompt !== undefined}
+              <SystemPromptSettings prompt={systemPrompt} onSave={applySystemPrompt} disabled={updating || settingsBusy} />
+            {/if}
+            {#if browserAvailable}
+              {#if browserSettingsError}<p class="status error" role="status">{browserSettingsError}</p>{/if}
+              <BrowserSettings settings={browserSettings} onSave={saveBrowserPreferences} disabled={updating || settingsBusy || !browserSettingsReady} />
+            {/if}
+          </div>
         {:else if browserAvailable && settingsTab === 'screenshots'}
           <div class="settings-content capture-folders">
             <CaptureFolderSetting kind="screenshots" disabled={updating} />
@@ -919,7 +944,7 @@
     {#if desktop}
       <Skills active={!browserOnly && section === 'skills'} fontSize={noteFontSize} onZoom={changeNoteFontSize} />
       <Chat active={!browserOnly && section === 'chat'} browserOpen={browserOpen && !updating}
-      browserPageOpen={Boolean(browserPageUrl)} {browserTabId} {browserSettings} selection={modelSelection}
+      browserPageOpen={Boolean(browserPageUrl)} {browserTabId} {browserSettings} {systemPrompt} selection={modelSelection}
       config={modelConfig} onSaveConfig={saveChatModel}
       onOpenLink={browserAvailable ? openChatLink : undefined} />{/if}
   </main>

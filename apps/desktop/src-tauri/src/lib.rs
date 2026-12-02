@@ -121,6 +121,7 @@ fn write_app_json<T: Serialize + ?Sized>(file: &Path, value: &T) -> std::io::Res
 enum AppDataKind {
     ModelProfiles,
     ChatHistory,
+    SystemPrompt,
 }
 
 impl AppDataKind {
@@ -128,6 +129,7 @@ impl AppDataKind {
         Ok(app.path().app_data_dir()?.join(match self {
             Self::ModelProfiles => "model-profiles.json",
             Self::ChatHistory => "chat-history.json",
+            Self::SystemPrompt => "chat-system-prompt.json",
         }))
     }
 }

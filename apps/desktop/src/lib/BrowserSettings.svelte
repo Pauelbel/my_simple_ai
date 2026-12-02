@@ -52,7 +52,7 @@
 </section>
 
 <style>
-  .browser-settings { overflow: auto; display: grid; gap: 16px; padding: 16px 20px; }
+  .browser-settings { display: grid; gap: 16px; }
   .budget, fieldset { display: grid; gap: 8px; }
   .budget div { display: flex; gap: 8px; }
   .budget input { width: 5rem; min-height: 28px; padding: 4px 6px; border: 1px solid var(--field-border); border-radius: 4px; background: var(--raised); color: inherit; }

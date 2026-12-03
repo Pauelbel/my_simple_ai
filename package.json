@@ -14,7 +14,6 @@
   },
   "dependencies": {
     "@codemirror/commands": "6.11.1",
-    "@codemirror/lang-python": "6.2.1",
     "@codemirror/language": "6.13.1",
     "@codemirror/language-data": "6.5.2",
     "@codemirror/state": "6.7.6",

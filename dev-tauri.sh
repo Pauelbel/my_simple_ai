@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")/apps/desktop"
+cd "$(dirname "$0")"
 
 command -v npm >/dev/null || { echo "Node.js 22 is required." >&2; exit 1; }
 command -v cargo >/dev/null || { echo "Rust is required." >&2; exit 1; }

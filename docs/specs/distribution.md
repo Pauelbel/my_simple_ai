@@ -2,7 +2,7 @@
 
 ## Пакеты
 
-- Windows 11 x64 — NSIS `currentUser` с автоматической установкой WebView2 при его отсутствии.
+- Windows x64: NSIS `currentUser`. База не скачивает WebView2 автоматически; он должен быть предоставлен Windows или ИТ.
 - Установщик собирает GitHub Actions.
 
 ## Проверка и установка обновления
@@ -15,7 +15,7 @@
 
 ## Первый выпуск
 
-Создайте ключ обновлений командой `npm run tauri -- signer generate --write-keys /путь/вне/репозитория/my-simple-ai.key` из `apps/desktop`. Храните ключ и пароль отдельно от Git.
+Создайте ключ обновлений командой `npm run tauri -- signer generate --write-keys /путь/вне/репозитория/my-simple-ai.key` из корня проекта. Храните ключ и пароль отдельно от Git.
 
 В GitHub Actions настройте:
 

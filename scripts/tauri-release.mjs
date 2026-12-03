@@ -6,7 +6,7 @@ const {
   RELEASE_TAG: tag, GITHUB_REPOSITORY: repository, PLATFORM: platform,
   RUNNER_TEMP: runnerTemp, TARGET: target, TAURI_UPDATER_PUBLIC_KEY: publicKey,
 } = process.env
-const desktop = new URL('../apps/desktop/', import.meta.url)
+const desktop = new URL('../', import.meta.url)
 const { version } = JSON.parse(await readFile(new URL('src-tauri/tauri.conf.json', desktop), 'utf8'))
 const formats = {
   'windows-x86_64': { directory: 'nsis', suffix: '-setup.exe' },

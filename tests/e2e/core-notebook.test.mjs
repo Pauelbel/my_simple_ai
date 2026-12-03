@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { before, after, test } from 'node:test'
-import { chromium } from 'playwright-core'
-import { preview } from 'vite'
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
+
+const appRequire = createRequire(new URL('../../apps/package.json', import.meta.url))
+const { chromium } = appRequire('playwright-core')
+const { preview } = await import(pathToFileURL(appRequire.resolve('vite')).href)
 
 let server, browser, origin
 before(async () => {
@@ -208,7 +212,7 @@ test('repository catalog installs and updates on demand, while offline keeps ins
   t.after(() => page.close())
   let version = '1.0.0'
   let offline = false
-  await page.route('https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/heads/master/apps/plugins/catalog.json', route =>
+  await page.route('https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/heads/master/plugins/catalog.json', route =>
     offline ? route.abort('internetdisconnected') : route.fulfill({
       headers: { 'access-control-allow-origin': '*' },
       json: { schemaVersion: 1, plugins: [{ version, manifest: {

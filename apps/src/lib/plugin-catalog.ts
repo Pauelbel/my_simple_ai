@@ -1,8 +1,8 @@
-import bundled from '../../plugins/catalog.json?raw'
+import bundled from '../../../plugins/catalog.json?raw'
 import { decodePluginCatalog, maxCatalogSize } from './module-settings'
 
 export const bundledCatalog = decodePluginCatalog(bundled)
-export const pluginCatalogUrl = 'https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/heads/master/apps/plugins/catalog.json'
+export const pluginCatalogUrl = 'https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/heads/master/plugins/catalog.json'
 
 export async function fetchPluginCatalog() {
   const response = await fetch(pluginCatalogUrl, {

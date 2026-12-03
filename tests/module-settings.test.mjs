@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildSettingsTabs, decodeModule, registrableModule, readModuleRegistry, decodePluginCatalog, pluginUpdates, applyCatalogPlugin } from '../src/lib/module-settings.ts'
+import { buildSettingsTabs, decodeModule, registrableModule, readModuleRegistry, decodePluginCatalog, pluginUpdates, applyCatalogPlugin } from '../apps/src/lib/module-settings.ts'
 
 const raw = { schemaVersion: 1, id: 'demo', label: 'Демо', description: 'Пробный пакет', setting: { label: 'Показывать подсказку', default: true } }
 test('settings-only packages have a closed schema and cannot install actions or reserve core tabs', () => {

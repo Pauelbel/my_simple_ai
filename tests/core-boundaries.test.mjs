@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
-const read = (file) => readFile(new URL('../' + file, import.meta.url), 'utf8')
+const read = (file) => readFile(new URL('../apps/' + file, import.meta.url), 'utf8')
 
 test('desktop shell has no optional native commands, entrypoints or bundled resources', async () => {
   const native = await read('src-tauri/src/lib.rs')
@@ -12,6 +12,6 @@ test('desktop shell has no optional native commands, entrypoints or bundled reso
 })
 
 test('the base settings menu has only core contributions', async () => {
-  const { buildSettingsTabs } = await import('../src/lib/module-settings.ts')
+  const { buildSettingsTabs } = await import('../apps/src/lib/module-settings.ts')
   assert.deepEqual(buildSettingsTabs([]).map(x => x.id), ['general', 'notes', 'plugins'])
 })

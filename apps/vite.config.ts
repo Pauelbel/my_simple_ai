@@ -8,6 +8,7 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 1421,
     strictPort: true,
+    fs: { allow: ['.', '../plugins/catalog.json'] },
     watch: { ignored: ['**/src-tauri/target/**'] },
   },
   build: {

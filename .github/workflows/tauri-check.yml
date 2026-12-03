@@ -10,9 +10,9 @@ on:
   push:
     branches: ["**"]
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
-    paths: ["apps/**", "scripts/**", ".github/workflows/tauri-check.yml"]
+    paths: ["apps/**", "tests/**", "scripts/**", ".github/workflows/tauri-check.yml"]
   pull_request:
-    paths: ["apps/**", "scripts/**", ".github/workflows/tauri-check.yml"]
+    paths: ["apps/**", "tests/**", "scripts/**", ".github/workflows/tauri-check.yml"]
 
 permissions:
   contents: read

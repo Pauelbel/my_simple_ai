@@ -4,6 +4,10 @@ const supported: Readonly<Record<string, readonly string[]>> = Object.freeze({ m
 const maxBytes = 64 * 1024
 export const packageCatalogUrl = 'https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/heads/master/plugins/catalog-v2.json'
 
+export const signedPackageCatalogUrl = packageCatalogUrl.replace(/\.json$/, '.signed.json')
+export const catalogSigningContext = 'my-simple-ai:plugin-catalog:v2\0'
+export const maxSignedCatalogPayload = 32 * 1024
+
 function exactly(value: unknown, keys: string[]): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value) &&
     Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
@@ -96,6 +100,39 @@ export async function loadPackageCatalog(fetchCatalog = fetch) {
     credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10000), cache: 'no-cache',
   })
   return decodePackageCatalog(decodeJson(await readBounded(response)))
+}
+
+function readBase64(value: unknown, limit: number, message: string) {
+  if (typeof value !== 'string' || value.length > Math.ceil(limit / 3) * 4 ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) throw new Error(message)
+  let decoded: string
+  try { decoded = atob(value) } catch { throw new Error(message) }
+  if (decoded.length > limit || btoa(decoded) !== value) throw new Error(message)
+  return Uint8Array.from(decoded, char => char.charCodeAt(0))
+}
+
+export async function loadSignedPackageCatalog(publicKey: unknown, fetchCatalog = fetch) {
+  const keyError = 'Не настроен доверенный ключ каталога плагинов.'
+  const publicBytes = readBase64(publicKey, 32, keyError)
+  if (publicBytes.length !== 32) throw new Error(keyError)
+  let key: CryptoKey
+  try { key = await crypto.subtle.importKey('raw', publicBytes, 'Ed25519', false, ['verify']) }
+  catch { throw new Error('Не удалось загрузить ключ подписи каталога плагинов.') }
+
+  const response = await fetchCatalog(signedPackageCatalogUrl, {
+    credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10000), cache: 'no-cache',
+  })
+  const envelope = decodeJson(await readBounded(response))
+  if (!exactly(envelope, ['payload', 'signature'])) throw new Error('Некорректный формат подписанного каталога.')
+  const payload = readBase64(envelope.payload, maxSignedCatalogPayload, 'Некорректные данные подписанного каталога.')
+  const signatureError = 'Не удалось проверить подпись каталога плагинов.'
+  const signature = readBase64(envelope.signature, 64, signatureError)
+  const context = new TextEncoder().encode(catalogSigningContext)
+  const message = new Uint8Array(context.length + payload.length)
+  message.set(context)
+  message.set(payload, context.length)
+  if (signature.length !== 64 || !await crypto.subtle.verify('Ed25519', key, signature, message)) throw new Error(signatureError)
+  return decodePackageCatalog(decodeJson(payload))
 }
 
 export async function loadPluginPackage(entry: PackageEntry, fetchPackage = fetch) {

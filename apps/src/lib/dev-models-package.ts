@@ -1,11 +1,17 @@
 import type { CatalogPlugin, InstalledModule, ModulePackage } from './module-settings'
 import { applyCatalogPlugin, readModuleRegistry } from './module-settings'
-import { loadPackageCatalog, loadPluginPackage, packageCatalogUrl, type PackageEntry } from './plugin-package'
+import { loadPackageCatalog, loadSignedPackageCatalog, loadPluginPackage, packageCatalogUrl, type PackageEntry } from './plugin-package'
+import { githubPluginSource, githubCatalogKey } from './dev-plugin-source'
+import { modelProfileKey } from './dev-model-client'
+
+export { githubPluginSource, modelProfileKey }
 
 
 
 export const modelsPackageId = 'models'
-export const modelsPackageRegistryKey = 'my-simple-ai.plugins.models.package.v1'
+export const modelsPackageRegistryKey = githubPluginSource
+  ? 'my-simple-ai.plugins.models.github-package.v1'
+  : 'my-simple-ai.plugins.models.package.v1'
 const root = '/__msa-dev/plugin-packages/'
 
 const fetchDevPackage: typeof fetch = (input, options) => {
@@ -16,7 +22,7 @@ const fetchDevPackage: typeof fetch = (input, options) => {
 }
 
 export async function listModelsPackages(): Promise<PackageEntry[]> {
-  const entries = await loadPackageCatalog(fetchDevPackage)
+  const entries = githubPluginSource ? await loadSignedPackageCatalog(githubCatalogKey) : await loadPackageCatalog(fetchDevPackage)
   return entries.filter(entry => entry.id === modelsPackageId)
 }
 
@@ -25,15 +31,19 @@ function asModule(label: string, description: string): ModulePackage {
 }
 
 export function asCatalogPlugin(entry: PackageEntry): CatalogPlugin {
-  return { version: entry.version, manifest: asModule('Модели', 'Подключение локального сервера Strata или Ollama. Пакет для dev-версии.') }
+  return { version: entry.version, manifest: asModule('Модели', githubPluginSource
+    ? 'Подключение Strata или Ollama. Пакет из подписанного каталога GitHub.'
+    : 'Подключение локального сервера Strata или Ollama. Пакет для dev-версии.') }
 }
 
 export async function activateModelsPackage(current: InstalledModule | undefined, entry: PackageEntry) {
   let manifest
-  try { manifest = await loadPluginPackage(entry, fetchDevPackage) }
+  try { manifest = await loadPluginPackage(entry, githubPluginSource ? fetch : fetchDevPackage) }
   catch (error) {
     if (error instanceof TypeError || (error instanceof DOMException && error.name === 'TimeoutError')) {
-      throw new Error('Не удалось скачать пакет «Модели». Проверьте, запущен ли dev-сервер, и попробуйте ещё раз.')
+      throw new Error(githubPluginSource
+        ? 'Не удалось скачать пакет «Модели» с GitHub. Проверьте доступ к GitHub и повторите.'
+        : 'Не удалось скачать пакет «Модели». Проверьте, запущен ли dev-сервер, и попробуйте ещё раз.')
     }
     throw error
   }

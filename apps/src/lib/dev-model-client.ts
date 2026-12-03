@@ -1,6 +1,10 @@
 export type ModelProfile = { server: string; model: string }
 export type ModelMessage = { role: string; content: string }
-export const modelProfileKey = 'my-simple-ai.models-preview.v1'
+import { githubPluginSource } from './dev-plugin-source'
+
+export const modelProfileKey = githubPluginSource
+  ? 'my-simple-ai.models-github-preview.v1'
+  : 'my-simple-ai.models-preview.v1'
 
 export function readDevModel(): ModelProfile {
   try {

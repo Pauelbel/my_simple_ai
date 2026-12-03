@@ -77,7 +77,14 @@
     try {
       packageEntries = await packageHost.listModelsPackages()
       return ''
-    } catch {
+    } catch (reason) {
+      // Never offer new installations from a feed that failed authentication or refresh.
+      if (host.githubPluginSource) {
+        packageEntries = []
+        const detail = reason instanceof Error && !(reason instanceof TypeError) && !(reason instanceof DOMException)
+          ? reason.message + ' ' : ''
+        return detail + 'Каталог пакетов GitHub недоступен. Уже установленные пакеты доступны.'
+      }
       return 'Не удалось загрузить локальный список пакетов. Уже установленные пакеты доступны.'
     }
   }
@@ -137,7 +144,8 @@
 
   function deleteModule(id: string) {
     if (import.meta.env.DEV && id === modelsPackageId) {
-      localStorage.removeItem('my-simple-ai.models-preview.v1')
+      if (!packageHost) throw new Error('Менеджер пакетов ещё не готов.')
+      localStorage.removeItem(packageHost.modelProfileKey)
       storeModelsPackage(undefined)
     } else storeModules(modules.filter(entry => entry.manifest.id !== id))
     if (import.meta.env.DEV) {

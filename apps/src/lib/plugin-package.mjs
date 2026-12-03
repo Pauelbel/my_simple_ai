@@ -2,6 +2,7 @@ const repo = 'https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/tags/
 const reserved = new Set(['general', 'notes', 'plugins'])
 const supported = Object.freeze({ models: ['models.local'], chat: ['chat.history', 'chat.skills'], memory: ['memory.local'], autotests: ['tests.local'] })
 const maxBytes = 64 * 1024
+export const packageCatalogUrl = 'https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/heads/master/plugins/catalog-v2.json'
 
 function exactly(value, keys) {
   return typeof value === 'object' && value !== null && !Array.isArray(value) &&
@@ -40,11 +41,8 @@ function validate(data, entry) {
   return data
 }
 
-export async function loadPluginPackage(entry, fetchPackage = fetch) {
-  const response = await fetchPackage(pluginPackageUrl(entry), {
-    credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10000),
-  })
-  if (!response.ok || !response.body) throw new Error('Не удалось скачать пакет плагина.')
+async function readBounded(response) {
+  if (!response.ok || !response.body) throw new Error('Не удалось получить данные о плагинах.')
   const reader = response.body.getReader()
   const chunks = []
   let length = 0
@@ -60,11 +58,42 @@ export async function loadPluginPackage(entry, fetchPackage = fetch) {
   const bytes = new Uint8Array(length)
   let offset = 0
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
+  return bytes
+}
+
+function decodeJson(bytes) {
+  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }
+  catch { throw new Error('Плагин или каталог не содержит корректный JSON.') }
+}
+
+export function decodePackageCatalog(data) {
+  if (!exactly(data, ['schemaVersion', 'plugins']) || data.schemaVersion !== 2 ||
+      !Array.isArray(data.plugins) || data.plugins.length > 24) {
+    throw new Error('Формат каталога пакетов не поддерживается.')
+  }
+  const ids = new Set()
+  return data.plugins.map(entry => {
+    pluginPackageUrl(entry)
+    if (ids.has(entry.id)) throw new Error('Плагин повторяется в каталоге.')
+    ids.add(entry.id)
+    return { id: entry.id, version: entry.version, sha256: entry.sha256 }
+  })
+}
+
+export async function loadPackageCatalog(fetchCatalog = fetch) {
+  const response = await fetchCatalog(packageCatalogUrl, {
+    credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10000), cache: 'no-cache',
+  })
+  return decodePackageCatalog(decodeJson(await readBounded(response)))
+}
+
+export async function loadPluginPackage(entry, fetchPackage = fetch) {
+  const response = await fetchPackage(pluginPackageUrl(entry), {
+    credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10000),
+  })
+  const bytes = await readBounded(response)
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
   const hex = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')
   if (hex !== entry.sha256) throw new Error('Не удалось проверить целостность пакета.')
-  let parsed
-  try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }
-  catch { throw new Error('Пакет не содержит корректный JSON.') }
-  return validate(parsed, entry)
+  return validate(decodeJson(bytes), entry)
 }

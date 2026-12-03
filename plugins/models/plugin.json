@@ -1,0 +1,10 @@
+{
+  "apiVersion": 1,
+  "id": "models",
+  "version": "0.1.0",
+  "settingsTab": {
+    "label": "Модели",
+    "description": "Подключение локального сервера Strata или Ollama"
+  },
+  "capabilities": ["models.local"]
+}

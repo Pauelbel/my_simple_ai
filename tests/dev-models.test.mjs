@@ -17,7 +17,7 @@ test('dev-only Models settings discover, recover, restore after reload and delet
   })
   t.after(() => new Promise(resolve => provider.close(resolve)))
   await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve))
-  const vite = await createVite({ server: { port: 0 } })
+  const vite = await createVite({ server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false } })
   t.after(() => vite.close())
   await vite.listen()
   const origin = 'http://127.0.0.1:' + vite.httpServer.address().port
@@ -33,12 +33,12 @@ test('dev-only Models settings discover, recover, restore after reload and delet
   await page.route('https://raw.githubusercontent.com/**', route => route.abort())
   await page.goto(origin)
   const nav = page.getByRole('navigation', { name: 'Разделы настроек' })
-  const models = nav.getByRole('button', { name: 'Модели (dev)', exact: true })
+  const models = nav.getByRole('button', { name: 'Модели', exact: true })
   const plugins = nav.getByRole('button', { name: 'Плагины', exact: true })
   await page.getByRole('button', { name: 'Настройки', exact: true }).click()
   assert.equal(await models.count(), 0)
   await plugins.click()
-  const previewCard = page.locator('.plugin-row').filter({ hasText: 'Модели (dev)' })
+  const previewCard = page.locator('.plugin-row').filter({ has: page.getByText('Модели', { exact: true }) })
   await previewCard.getByRole('button', { name: 'Подключить', exact: true }).click()
   await models.click()
   const address = page.getByRole('textbox', { name: 'Адрес сервера' })
@@ -67,7 +67,7 @@ test('dev-only Models settings discover, recover, restore after reload and delet
   assert.equal(await models.count(), 0)
 })
 test('chat, memory and autotests have independent dev tabs and work without enabling Models', async t => {
-  const vite = await createVite({ server: { port: 0 } })
+  const vite = await createVite({ server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false } })
   t.after(() => vite.close())
   await vite.listen()
   const origin = 'http://127.0.0.1:' + vite.httpServer.address().port
@@ -111,7 +111,7 @@ test('chat, memory and autotests have independent dev tabs and work without enab
   }))
   await page.getByRole('button', { name: 'Проверить автотесты' }).click()
   await page.getByText('Демотест прошёл.', { exact: true }).waitFor()
-  assert.equal(await nav.getByRole('button', { name: 'Модели (dev)' }).count(), 0)
+  assert.equal(await nav.getByRole('button', { name: 'Модели' }).count(), 0)
   const rejected = await fetch(origin + '/__msa-dev/autotests', {
     method: 'POST', headers: { origin: 'https://other.invalid', 'x-msa-dev': 'autotests' },
   })

@@ -3,8 +3,10 @@ import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { modelsDevTransport } from '../plugins/models/dev-transport.mjs'
 import { autotestsDevTransport } from '../plugins/autotests/dev-transport.mjs'
 
+import { pluginPackagesDevTransport } from '../plugins/models/dev-package-transport.mjs'
+
 export default defineConfig({
-  plugins: [svelte(), modelsDevTransport(), autotestsDevTransport()],
+  plugins: [svelte(), modelsDevTransport(), autotestsDevTransport(), pluginPackagesDevTransport()],
   resolve: { dedupe: ['svelte'] },
   clearScreen: false,
   server: {

@@ -3,13 +3,14 @@
   import DeleteDialog from './DeleteDialog.svelte'
   import { decodeModule, maxModuleSize, pluginUpdates, type CatalogPlugin, type InstalledModule, type ModulePackage } from './module-settings'
 
-  let { modules, catalog, catalogStatus, checking, disabled, onInstall, onDisconnect, onDelete, onApply, onRefresh }: {
+  let { modules, catalog, catalogStatus, checking, disabled, onInstall, onDisconnect, onDelete, onApply, onRefresh, onReconnect }: {
     modules: readonly InstalledModule[]
     catalog: readonly CatalogPlugin[]
     catalogStatus: string
     checking: boolean
     disabled: boolean
-    onApply: (plugin: CatalogPlugin) => void
+    onApply: (plugin: CatalogPlugin) => void | Promise<void>
+    onReconnect: (entry: InstalledModule) => void
     onRefresh: () => void
     onInstall: (manifest: ModulePackage) => void
     onDisconnect: (id: string) => void
@@ -21,19 +22,21 @@
   let candidate = $state<ModulePackage>()
   let error = $state('')
   let reading = $state(false)
+  let applying = $state(false)
+  let busy = $derived(disabled || applying)
   let available = $derived(catalog.filter(plugin => !modules.some(entry => entry.manifest.id === plugin.manifest.id)))
   let disconnected = $derived(modules.filter(entry => !entry.installed))
   let deleteDialog = $state<ReturnType<typeof DeleteDialog>>()
   let pendingDeletion = $state<string>()
 
   function requestDeletion(entry: InstalledModule) {
-    if (disabled) return
+    if (busy) return
     pendingDeletion = entry.manifest.id
     void deleteDialog?.open('Плагин «' + entry.manifest.label + '» и его настройки будут удалены. При повторном подключении настройки начнутся с исходных.')
   }
 
   function confirmDeletion() {
-    if (pendingDeletion && !disabled) {
+    if (pendingDeletion && !busy) {
       onDelete(pendingDeletion)
       pendingDeletion = undefined
     }
@@ -41,18 +44,20 @@
 
   function reconnect(entry: InstalledModule) {
     try {
-      const current = catalog.find(plugin => plugin.manifest.id === entry.manifest.id)
-      if (current && pluginUpdates([{ ...entry, installed: true }], [current]).length) onApply(current)
-      else onInstall(entry.manifest)
+      onReconnect(entry)
       error = ''
     } catch (reason) { error = reason instanceof Error ? reason.message : String(reason) }
   }
 
   let updates = $derived(pluginUpdates(modules, catalog))
 
-  function apply(plugin: CatalogPlugin) {
-    try { onApply(plugin); error = '' }
+  async function apply(plugin: CatalogPlugin) {
+    if (busy) return
+    applying = true
+    error = ''
+    try { await onApply(plugin) }
     catch (reason) { error = reason instanceof Error ? reason.message : String(reason) }
+    finally { applying = false }
   }
 
   async function inspect(event: Event) {
@@ -72,7 +77,7 @@
   }
 
   async function install() {
-    if (!candidate || disabled) return
+    if (!candidate || busy) return
     try {
       onInstall(candidate)
       candidate = undefined
@@ -94,18 +99,19 @@
   <section class="settings-card modules-card" aria-labelledby="plugin-catalog-title">
     <div class="module-entry">
       <h2 id="plugin-catalog-title">Каталог плагинов</h2>
-      <button type="button" class="button" disabled={disabled || checking}
-        onclick={onRefresh}>{checking ? 'Проверяю…' : 'Проверить обновления плагинов'}</button>
+      <button type="button" class="button" disabled={busy || checking}
+        title="Получить свежий список, не устанавливая обновления." onclick={onRefresh}>{checking ? 'Проверяю…' : 'Проверить обновления плагинов'}</button>
     </div>
     {#if catalogStatus}<p role="status">{catalogStatus}</p>{/if}
     {#if error}<p class="status error" role="alert">{error}</p>{/if}
+    {#if applying}<p role="status">Проверяю пакет и сохраняю его настройки…</p>{/if}
     {#each available as plugin (plugin.manifest.id)}
       <div class="module-entry plugin-row">
         <div>
           <strong>{plugin.manifest.label}</strong> <small>{plugin.version}</small>
           <p>{plugin.manifest.description}</p>
         </div>
-        <button type="button" class="button primary" disabled={disabled} onclick={() => apply(plugin)}>Подключить</button>
+        <button type="button" class="button primary" disabled={busy} title="Подключить плагин и открыть доступ к его вкладке в настройках." onclick={() => apply(plugin)}>Подключить</button>
       </div>
     {:else}
       <p>Нет новых плагинов для подключения.</p>
@@ -120,10 +126,10 @@
         <div><strong>{entry.manifest.label}</strong>{#if entry.version} <small>{entry.version}</small>{/if}</div>
         <div class="module-actions">
           {#if update}
-            <button type="button" class="button primary" disabled={disabled} onclick={() => apply(update)}>Обновить до {update.version}</button>
+            <button type="button" class="button primary" disabled={busy} title="Установить новую версию, сохранив настройки." onclick={() => apply(update)}>Обновить до {update.version}</button>
           {/if}
-          <button type="button" class="button" disabled={disabled} onclick={() => disconnect(entry.manifest.id)}>Отключить</button>
-          <button type="button" class="button plugin-delete" disabled={disabled} onclick={() => requestDeletion(entry)}>Удалить полностью</button>
+          <button type="button" class="button" disabled={busy} title="Скрыть вкладку, не удаляя настройки." onclick={() => disconnect(entry.manifest.id)}>Отключить</button>
+          <button type="button" class="button plugin-delete" disabled={busy} title="Удалить плагин и его настройки после подтверждения." onclick={() => requestDeletion(entry)}>Удалить полностью</button>
         </div>
       </div>
     {:else}
@@ -138,8 +144,8 @@
         <div class="module-entry plugin-row">
           <div><strong>{entry.manifest.label}</strong>{#if entry.version} <small>{entry.version}</small>{/if}</div>
           <div class="module-actions">
-            <button type="button" class="button" disabled={disabled} onclick={() => reconnect(entry)}>Подключить снова</button>
-            <button type="button" class="button plugin-delete" disabled={disabled} onclick={() => requestDeletion(entry)}>Удалить полностью</button>
+            <button type="button" class="button" disabled={busy} title="Вернуть вкладку и сохранённые настройки плагина." onclick={() => reconnect(entry)}>Подключить снова</button>
+            <button type="button" class="button plugin-delete" disabled={busy} title="Удалить плагин и его настройки после подтверждения." onclick={() => requestDeletion(entry)}>Удалить полностью</button>
           </div>
         </div>
       {/each}
@@ -150,12 +156,12 @@
   <details class="settings-card modules-card">
     <summary>Подключение из файла</summary>
     <input hidden type="file" accept=".json,application/json" bind:this={input} onchange={inspect} />
-    <button type="button" class="button" bind:this={installButton} disabled={disabled || reading}
+    <button type="button" class="button" bind:this={installButton} disabled={busy || reading}
       onclick={() => input.click()}>Выбрать файл модуля</button>
     {#if candidate}
       <p><strong>{candidate.label}</strong> · {candidate.description}</p>
       <div class="module-actions">
-        <button type="button" class="button primary" disabled={disabled} onclick={install}>Подключить модуль</button>
+        <button type="button" class="button primary" disabled={busy} onclick={install}>Подключить модуль</button>
         <button type="button" class="button" onclick={() => candidate = undefined}>Отмена</button>
       </div>
     {/if}

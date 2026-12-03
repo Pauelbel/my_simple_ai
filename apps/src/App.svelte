@@ -24,43 +24,79 @@
   let section: Section = $state('notes')
   let settingsBusy = $state(false)
   let modules = $state<InstalledModule[]>([])
-  const modelsPreviewId = 'models-preview'
+  const modelsPackageId = 'models'
+  const legacyModelsPreviewId = 'models-preview'
+  type ModelsPackageHost = typeof import('./lib/dev-models-package')
+  let packageHost: ModelsPackageHost | undefined
+  let packageEntries = $state<Awaited<ReturnType<ModelsPackageHost['listModelsPackages']>>>([])
+  let modelsPackage = $state<InstalledModule>()
+  let allModules = $derived(modelsPackage ? [...modules, modelsPackage] : modules)
   const chatPreviewId = 'chat-preview'
   const memoryPreviewId = 'memory-preview'
   const autotestsPreviewId = 'autotests-preview'
-  const modelsPreview: CatalogPlugin = { version: '0.1.0', manifest: {
-    schemaVersion: 1, id: modelsPreviewId, label: 'Модели (dev)',
-    description: 'Предпросмотр Strata и Ollama: список моделей и проверка ответа.',
-    setting: { label: 'Предпросмотр', default: true },
-  } }
+
   const previewEntry = (id: string, label: string, description: string): CatalogPlugin => ({
     version: '0.1.0', manifest: { schemaVersion: 1, id, label, description, setting: { label: 'Предпросмотр', default: true } },
   })
   const devEntries = [
-    modelsPreview,
     previewEntry(chatPreviewId, 'Чат и навыки (dev)', 'Локальные диалоги и текстовые навыки. Для ответа нужен плагин «Модели».'),
     previewEntry(memoryPreviewId, 'Память (dev)', 'Своя вкладка для просмотра, правки и удаления сохранённых фактов.'),
     previewEntry(autotestsPreviewId, 'Автотесты (dev)', 'Проверка отдельного запуска Playwright на встроенном демо без модели.'),
   ]
   function withDevPreview(items: CatalogPlugin[]) {
-    const publicItems = items.filter(item => !item.manifest.id.endsWith('-preview'))
+    const publicItems = items.filter(item => !item.manifest.id.endsWith('-preview') && item.manifest.id !== modelsPackageId)
     return import.meta.env.DEV ? [...publicItems, ...devEntries] : publicItems
   }
-  let catalog = $state<CatalogPlugin[]>(withDevPreview(bundledCatalog))
+  let legacyCatalog = $state<CatalogPlugin[]>(withDevPreview(bundledCatalog))
+  let catalog = $derived([...legacyCatalog, ...packageEntries.map(entry => packageHost!.asCatalogPlugin(entry))])
   let catalogStatus = $state('')
   let catalogChecking = $state(false)
-  let availablePluginUpdates = $derived(pluginUpdates(modules, catalog))
+  let availablePluginUpdates = $derived(pluginUpdates(allModules, catalog))
   let interfaceFont = $state('system')
 
   async function refreshCatalog() {
     if (catalogChecking) return
     catalogChecking = true
     try {
-      catalog = withDevPreview(await fetchPluginCatalog())
-      catalogStatus = ''
-    } catch {
-      catalogStatus = 'Не удалось загрузить каталог с GitHub. Показываю последний доступный список.'
+      const problems = await Promise.all([
+        fetchPluginCatalog().then(items => { legacyCatalog = withDevPreview(items); return '' },
+          () => 'Не удалось загрузить каталог с GitHub. Показываю последний доступный список.'),
+        import.meta.env.DEV ? import('./lib/dev-models-package').then(refreshModelsPackages, () => 'Не удалось открыть менеджер пакетов.') : '',
+      ])
+      catalogStatus = problems.filter(Boolean).join(' ')
     } finally { catalogChecking = false }
+  }
+
+  async function refreshModelsPackages(host: ModelsPackageHost) {
+    try {
+      packageHost = host
+      modelsPackage = packageHost.readModelsPackage(localStorage)
+    } catch {
+      return 'Не удалось прочитать данные пакета «Модели».'
+    }
+    try {
+      packageEntries = await packageHost.listModelsPackages()
+      return ''
+    } catch {
+      return 'Не удалось загрузить локальный список пакетов. Уже установленные пакеты доступны.'
+    }
+  }
+
+  async function applyAvailablePlugin(plugin: CatalogPlugin) {
+    if (import.meta.env.DEV && plugin.manifest.id === modelsPackageId) {
+      const entry = packageEntries.find(item => item.id === modelsPackageId && item.version === plugin.version)
+      if (!entry || !packageHost) throw new Error('Версия пакета изменилась. Обновите список плагинов.')
+      storeModelsPackage(await packageHost.activateModelsPackage(modelsPackage, entry))
+    } else {
+      storeModules(applyCatalogPlugin(modules, plugin))
+    }
+  }
+
+  function storeModelsPackage(next: InstalledModule | undefined) {
+    if (!packageHost) throw new Error('Менеджер пакетов ещё не готов.')
+    try { packageHost.writeModelsPackage(localStorage, next) }
+    catch { throw new Error('Не удалось сохранить данные пакета «Модели». Проверьте доступ к настройкам приложения.') }
+    modelsPackage = next
   }
 
   function changeInterfaceFont(font: string) {
@@ -69,9 +105,9 @@
     try { localStorage.setItem('my-simple-ai.interface-font', font) } catch { /* use for this session */ }
   }
   let moduleError = $state('')
-  let settingsTabs = $derived(buildSettingsTabs(modules))
+  let settingsTabs = $derived(buildSettingsTabs(allModules))
   let settingsTab = $state('general')
-  let selectedModule = $derived(modules.find(entry => entry.installed && entry.manifest.id === settingsTab))
+  let selectedModule = $derived(allModules.find(entry => entry.installed && entry.manifest.id === settingsTab))
 
   function storeModules(next: InstalledModule[]) {
     try { localStorage.setItem(moduleRegistryKey, JSON.stringify(next)) }
@@ -80,18 +116,31 @@
   }
 
   function installModule(manifest: ModulePackage) {
+    if (manifest.id === modelsPackageId || manifest.id === legacyModelsPreviewId) {
+      throw new Error('Плагин «Модели» подключается только из каталога.')
+    }
     storeModules(registrableModule(modules, manifest))
   }
 
+  function reconnectModule(entry: InstalledModule) {
+    if (import.meta.env.DEV && entry.manifest.id === modelsPackageId) {
+      storeModelsPackage({ ...entry, installed: true })
+    } else installModule(entry.manifest)
+  }
+
   function disconnectModule(id: string) {
-    storeModules(modules.map(entry => entry.manifest.id === id ? { ...entry, installed: false } : entry))
+    if (import.meta.env.DEV && id === modelsPackageId && modelsPackage) {
+      storeModelsPackage({ ...modelsPackage, installed: false })
+    } else storeModules(modules.map(entry => entry.manifest.id === id ? { ...entry, installed: false } : entry))
     if (settingsTab === id) settingsTab = 'general'
   }
 
   function deleteModule(id: string) {
-    storeModules(modules.filter(entry => entry.manifest.id !== id))
+    if (import.meta.env.DEV && id === modelsPackageId) {
+      localStorage.removeItem('my-simple-ai.models-preview.v1')
+      storeModelsPackage(undefined)
+    } else storeModules(modules.filter(entry => entry.manifest.id !== id))
     if (import.meta.env.DEV) {
-      if (id === modelsPreviewId) localStorage.removeItem('my-simple-ai.models-preview.v1')
       if (id === chatPreviewId) localStorage.removeItem('my-simple-ai.plugins.chat.v1')
       if (id === memoryPreviewId) localStorage.removeItem('my-simple-ai.plugins.memory.v1')
     }
@@ -758,7 +807,7 @@
     } catch { /* use the default system font */ }
     void refreshCatalog()
     const catalogTimer = setInterval(() => { void refreshCatalog() }, 4 * 60 * 60 * 1000)
-    try { modules = readModuleRegistry(localStorage.getItem(moduleRegistryKey)) }
+    try { modules = readModuleRegistry(localStorage.getItem(moduleRegistryKey)).filter(entry => entry.manifest.id !== modelsPackageId && entry.manifest.id !== legacyModelsPreviewId) }
     catch { moduleError = 'Не удалось прочитать список модулей. Блокнот работает без них.' }
     let disposed = false
     let updateTimer: ReturnType<typeof setInterval> | undefined
@@ -884,7 +933,7 @@
           </nav>
         {/if}
         {#if moduleError && (settingsTab === 'plugins' || selectedModule)}<p class="error-banner" role="alert">{moduleError}</p>{/if}
-        {#if import.meta.env.DEV && selectedModule?.manifest.id === modelsPreviewId}
+        {#if import.meta.env.DEV && selectedModule?.manifest.id === modelsPackageId}
           {#await import('./lib/ModelsPreview.svelte') then loaded}
             <loaded.default />
           {:catch}
@@ -892,7 +941,7 @@
           {/await}
         {:else if import.meta.env.DEV && selectedModule?.manifest.id === chatPreviewId}
           {#await import('./lib/ChatWorkspacePreview.svelte') then loaded}
-            <loaded.default modelEnabled={modules.some(item => item.installed && item.manifest.id === modelsPreviewId)}
+            <loaded.default modelEnabled={modelsPackage?.installed === true}
               memoryEnabled={modules.some(item => item.installed && item.manifest.id === memoryPreviewId)} />
           {:catch}
             <p class="error-banner" role="alert">Не удалось открыть чат.</p>
@@ -929,8 +978,9 @@
         {:else if settingsTab === 'notes'}
           <NotesSettings onChange={updateNotesFolder} disabled={updating} bind:busy={settingsBusy} />
         {:else if settingsTab === 'plugins'}
-          <NotebookModuleManager {modules} {catalog} {catalogStatus} checking={catalogChecking} disabled={updating || settingsBusy}
-            onInstall={installModule} onDisconnect={disconnectModule} onDelete={deleteModule} onApply={(plugin) => storeModules(applyCatalogPlugin(modules, plugin))} onRefresh={refreshCatalog} />
+          <NotebookModuleManager modules={allModules} {catalog} {catalogStatus} checking={catalogChecking} disabled={updating || settingsBusy}
+            onReconnect={reconnectModule} onInstall={installModule} onDisconnect={disconnectModule} onDelete={deleteModule}
+            onApply={applyAvailablePlugin} onRefresh={refreshCatalog} />
         {:else}
           <GeneralSettings {dark} font={interfaceFont} disabled={updating} onToggleTheme={toggleTheme} onFont={changeInterfaceFont} />
         {/if}

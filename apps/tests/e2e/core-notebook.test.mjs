@@ -208,7 +208,7 @@ test('repository catalog installs and updates on demand, while offline keeps ins
   t.after(() => page.close())
   let version = '1.0.0'
   let offline = false
-  await page.route('https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/heads/master/modules/catalog.json', route =>
+  await page.route('https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/heads/master/apps/catalog.json', route =>
     offline ? route.abort('internetdisconnected') : route.fulfill({
       headers: { 'access-control-allow-origin': '*' },
       json: { schemaVersion: 1, plugins: [{ version, manifest: {

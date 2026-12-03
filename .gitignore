@@ -7,7 +7,7 @@ dist/
 /data/speech-models/
 *.egg-info/
 node_modules/
-/src-tauri/target/
-/src-tauri/gen/
+/apps/src-tauri/target/
+/apps/src-tauri/gen/
 release-packages/
 /release/

@@ -21,7 +21,7 @@ where node.exe >nul 2>nul || (
 )
 
 set "CARGO_HOME=%TOOLS%\cargo"
-set "CARGO_TARGET_DIR=%~dp0src-tauri\target\dev-gnu"
+set "CARGO_TARGET_DIR=%~dp0apps\src-tauri\target\dev-gnu"
 set "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=%MINGW%\x86_64-w64-mingw32-clang.exe"
 set "CC_x86_64_pc_windows_gnu=%MINGW%\x86_64-w64-mingw32-clang.exe"
 set "AR_x86_64_pc_windows_gnu=%MINGW%\llvm-ar.exe"
@@ -30,7 +30,7 @@ set "RUSTFLAGS=-C link-self-contained=yes"
 set "CARGO_PROFILE_DEV_DEBUG=0"
 set "CARGO_BUILD_JOBS=12"
 set "CARGO_TERM_PROGRESS_WHEN=never"
-cd /d "%~dp0" || exit /b 1
+cd /d "%~dp0apps" || exit /b 1
 
 if not "%~1"=="" goto :start_dev
 set "DEV_EXE=%CARGO_TARGET_DIR%\x86_64-pc-windows-gnu\debug\my-simple-ai.exe"

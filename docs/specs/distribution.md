@@ -15,7 +15,7 @@
 
 ## Первый выпуск
 
-Создайте ключ обновлений командой `npm run tauri -- signer generate --write-keys /путь/вне/репозитория/my-simple-ai.key` из корня проекта. Храните ключ и пароль отдельно от Git.
+Создайте ключ обновлений командой `npm run tauri -- signer generate --write-keys /путь/вне/репозитория/my-simple-ai.key` из папки apps. Храните ключ и пароль отдельно от Git.
 
 В GitHub Actions настройте:
 

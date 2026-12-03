@@ -16,10 +16,10 @@
 
 ## Разработка
 
-Рабочая папка — корень репозитория. Основной интерфейс в src/, нативная часть в src-tauri/. Для портативного окружения на Windows запустите dev-tauri.bat: интерфейс обновляется через Vite. В dev-режиме используется отдельное хранилище заметок.
+Рабочая папка — корень репозитория. Код приложения, конфигурация сборки и тесты лежат в apps/. Папки desktop внутри нет. Для портативного окружения на Windows запустите dev-tauri.bat: интерфейс обновляется через Vite. В dev-режиме используется отдельное хранилище заметок.
 
-Со стандартным окружением разработчика нужны Node.js, Rust, инструменты C++ и WebView2 Runtime. Выполните npm ci, затем npm run tauri -- dev --config src-tauri/dev.windows.json. В dev-конфигурации запущенное приложение использует те же изолированные данные.
+Со стандартным окружением разработчика нужны Node.js, Rust, инструменты C++ и WebView2 Runtime. В папке apps выполните npm ci, затем npm run tauri -- dev --config src-tauri/dev.windows.json. В dev-конфигурации запущенное приложение использует те же изолированные данные.
 
-Проверки: npm test, npm run check, npm run test:e2e и cargo test --manifest-path src-tauri/Cargo.toml --locked. Браузерные проверки используют установленный Edge без открытия видимого окна.
+Проверки из apps: npm test, npm run check, npm run test:e2e и cargo test --manifest-path src-tauri/Cargo.toml --locked. Браузерные проверки используют установленный Edge без открытия видимого окна.
 
 [Установка, подпись и выпуск обновлений](docs/specs/distribution.md)

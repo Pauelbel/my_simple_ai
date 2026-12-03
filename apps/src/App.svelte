@@ -25,14 +25,26 @@
   let settingsBusy = $state(false)
   let modules = $state<InstalledModule[]>([])
   const modelsPreviewId = 'models-preview'
+  const chatPreviewId = 'chat-preview'
+  const memoryPreviewId = 'memory-preview'
+  const autotestsPreviewId = 'autotests-preview'
   const modelsPreview: CatalogPlugin = { version: '0.1.0', manifest: {
     schemaVersion: 1, id: modelsPreviewId, label: 'Модели (dev)',
     description: 'Предпросмотр Strata и Ollama: список моделей и проверка ответа.',
     setting: { label: 'Предпросмотр', default: true },
   } }
+  const previewEntry = (id: string, label: string, description: string): CatalogPlugin => ({
+    version: '0.1.0', manifest: { schemaVersion: 1, id, label, description, setting: { label: 'Предпросмотр', default: true } },
+  })
+  const devEntries = [
+    modelsPreview,
+    previewEntry(chatPreviewId, 'Чат и навыки (dev)', 'Локальные диалоги и текстовые навыки. Для ответа нужен плагин «Модели».'),
+    previewEntry(memoryPreviewId, 'Память (dev)', 'Своя вкладка для просмотра, правки и удаления сохранённых фактов.'),
+    previewEntry(autotestsPreviewId, 'Автотесты (dev)', 'Проверка отдельного запуска Playwright на встроенном демо без модели.'),
+  ]
   function withDevPreview(items: CatalogPlugin[]) {
-    const publicItems = items.filter(item => item.manifest.id !== modelsPreviewId)
-    return import.meta.env.DEV ? [...publicItems, modelsPreview] : publicItems
+    const publicItems = items.filter(item => !item.manifest.id.endsWith('-preview'))
+    return import.meta.env.DEV ? [...publicItems, ...devEntries] : publicItems
   }
   let catalog = $state<CatalogPlugin[]>(withDevPreview(bundledCatalog))
   let catalogStatus = $state('')
@@ -78,7 +90,11 @@
 
   function deleteModule(id: string) {
     storeModules(modules.filter(entry => entry.manifest.id !== id))
-    if (import.meta.env.DEV && id === modelsPreviewId) localStorage.removeItem('my-simple-ai.models-preview.v1')
+    if (import.meta.env.DEV) {
+      if (id === modelsPreviewId) localStorage.removeItem('my-simple-ai.models-preview.v1')
+      if (id === chatPreviewId) localStorage.removeItem('my-simple-ai.plugins.chat.v1')
+      if (id === memoryPreviewId) localStorage.removeItem('my-simple-ai.plugins.memory.v1')
+    }
     if (settingsTab === id) settingsTab = 'plugins'
   }
 
@@ -873,6 +889,25 @@
             <loaded.default />
           {:catch}
             <p class="error-banner" role="alert">Не удалось открыть настройки моделей.</p>
+          {/await}
+        {:else if import.meta.env.DEV && selectedModule?.manifest.id === chatPreviewId}
+          {#await import('./lib/ChatWorkspacePreview.svelte') then loaded}
+            <loaded.default modelEnabled={modules.some(item => item.installed && item.manifest.id === modelsPreviewId)}
+              memoryEnabled={modules.some(item => item.installed && item.manifest.id === memoryPreviewId)} />
+          {:catch}
+            <p class="error-banner" role="alert">Не удалось открыть чат.</p>
+          {/await}
+        {:else if import.meta.env.DEV && selectedModule?.manifest.id === memoryPreviewId}
+          {#await import('./lib/MemoryPreview.svelte') then loaded}
+            <loaded.default />
+          {:catch}
+            <p class="error-banner" role="alert">Не удалось открыть настройки памяти.</p>
+          {/await}
+        {:else if import.meta.env.DEV && selectedModule?.manifest.id === autotestsPreviewId}
+          {#await import('./lib/AutotestsWorkspacePreview.svelte') then loaded}
+            <loaded.default />
+          {:catch}
+            <p class="error-banner" role="alert">Не удалось открыть автотесты.</p>
           {/await}
         {:else if selectedModule}
           <div class="settings-content">

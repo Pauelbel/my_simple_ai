@@ -65,3 +65,16 @@ export async function testReply(server, model) {
   if (typeof content !== 'string' || !content.trim()) throw new Error('Модель не вернула текст ответа.')
   return content.trim()
 }
+export async function chatReply(server, model, input) {
+  if (typeof model !== 'string' || !model.trim() || model.length > 160) throw new Error('Выбери модель в настройках.')
+  if (!Array.isArray(input) || input.length === 0 || input.length > 36 ||
+    !input.every(item => item && ['user', 'assistant', 'system'].includes(item.role) &&
+      typeof item.content === 'string') ||
+    input.reduce((count, item) => count + item.content.length, 0) > 96_000 ||
+    input.at(-1).role !== 'user') throw new Error('Нет сообщения пользователя или история слишком длинная.')
+  const messages = input.map(({ role, content }) => ({ role, content }))
+  const result = await request(server, '/chat/completions', { model, stream: false, max_tokens: 1024, messages })
+  const content = result?.choices?.[0]?.message?.content
+  if (typeof content !== 'string' || !content.trim()) throw new Error('Модель не вернула текст ответа.')
+  return content.trim()
+}

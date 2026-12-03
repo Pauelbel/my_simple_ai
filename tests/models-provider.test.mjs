@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
-import { listModels, testReply, localEndpoint } from '../plugins/models/provider.mjs'
+import { chatReply, listModels, testReply, localEndpoint } from '../plugins/models/provider.mjs'
 
 test('only explicit local HTTP origins are accepted', () => {
   assert.equal(localEndpoint('http://localhost:47831/v1/'), 'http://127.0.0.1:47831/v1')
@@ -62,4 +62,20 @@ test('redirects are not followed, and invalid or empty responses are clear error
   await assert.rejects(listModels(url), /не вернул список/)
   mode = 'empty'
   await assert.rejects(testReply(url, 'swift'), /не вернула текст/)
+})
+test('chat requests require a user message and do not forward extra fields', async t => {
+  let payload
+  const server = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    payload = JSON.parse(Buffer.concat(chunks).toString())
+    res.end('{"choices":[{"message":{"content":"Ответ"}}]}')
+  })
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const url = 'http://127.0.0.1:' + server.address().port
+  await assert.rejects(chatReply(url, 'swift', [{ role: 'system', content: 'нет запроса' }]), /Нет сообщения/)
+  assert.equal(payload, undefined)
+  assert.equal(await chatReply(url, 'swift', [{ role: 'user', content: 'Вопрос', tool: 'не отправлять' }]), 'Ответ')
+  assert.deepEqual(payload.messages, [{ role: 'user', content: 'Вопрос' }])
 })

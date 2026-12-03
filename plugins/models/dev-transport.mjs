@@ -1,4 +1,4 @@
-import { listModels, testReply } from './provider.mjs'
+import { chatReply, listModels, testReply } from './provider.mjs'
 
 const path = '/__msa-dev/models'
 
@@ -35,12 +35,13 @@ async function sendResponse(request, response) {
     let source = ''
     for await (const chunk of request) {
       source += chunk
-      if (source.length > 4096) return json(413, { error: 'Запрос слишком большой.' })
+      if (source.length > 256 * 1024) return json(413, { error: 'Запрос слишком большой.' })
     }
     const input = JSON.parse(source)
     if (typeof input?.server !== 'string' || input.server.length > 256) throw Error('Укажи адрес локального сервера.')
     if (input.action === 'list') return json(200, { data: await listModels(input.server) })
     if (input.action === 'probe') return json(200, { data: await testReply(input.server, input.model) })
+    if (input.action === 'reply') return json(200, { data: await chatReply(input.server, input.model, input.messages) })
     return json(400, { error: 'Неизвестная проверка.' })
   } catch (reason) {
     const message = reason instanceof SyntaxError ? 'Неверный формат запроса.' :

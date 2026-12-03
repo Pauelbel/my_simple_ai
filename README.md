@@ -20,6 +20,8 @@
 
 Со стандартным окружением разработчика нужны Node.js, Rust, инструменты C++ и WebView2 Runtime. В папке apps выполните npm ci, затем npm run tauri -- dev --config src-tauri/dev.windows.json. В dev-конфигурации запущенное приложение использует те же изолированные данные.
 
+Папка apps/dist создаётся Vite и содержит готовый интерфейс. Она не хранится в Git. Исходная HTML-страница находится в apps/index.html.
+
 Проверки из apps: npm test, npm run check, npm run test:e2e и cargo test --manifest-path src-tauri/Cargo.toml --locked. Браузерные проверки используют установленный Edge без открытия видимого окна.
 
 [Установка, подпись и выпуск обновлений](docs/specs/distribution.md)

@@ -24,7 +24,17 @@
   let section: Section = $state('notes')
   let settingsBusy = $state(false)
   let modules = $state<InstalledModule[]>([])
-  let catalog = $state<CatalogPlugin[]>(bundledCatalog)
+  const modelsPreviewId = 'models-preview'
+  const modelsPreview: CatalogPlugin = { version: '0.1.0', manifest: {
+    schemaVersion: 1, id: modelsPreviewId, label: 'Модели (dev)',
+    description: 'Предпросмотр Strata и Ollama: список моделей и проверка ответа.',
+    setting: { label: 'Предпросмотр', default: true },
+  } }
+  function withDevPreview(items: CatalogPlugin[]) {
+    const publicItems = items.filter(item => item.manifest.id !== modelsPreviewId)
+    return import.meta.env.DEV ? [...publicItems, modelsPreview] : publicItems
+  }
+  let catalog = $state<CatalogPlugin[]>(withDevPreview(bundledCatalog))
   let catalogStatus = $state('')
   let catalogChecking = $state(false)
   let availablePluginUpdates = $derived(pluginUpdates(modules, catalog))
@@ -34,7 +44,7 @@
     if (catalogChecking) return
     catalogChecking = true
     try {
-      catalog = await fetchPluginCatalog()
+      catalog = withDevPreview(await fetchPluginCatalog())
       catalogStatus = ''
     } catch {
       catalogStatus = 'Не удалось загрузить каталог с GitHub. Показываю последний доступный список.'
@@ -68,6 +78,7 @@
 
   function deleteModule(id: string) {
     storeModules(modules.filter(entry => entry.manifest.id !== id))
+    if (import.meta.env.DEV && id === modelsPreviewId) localStorage.removeItem('my-simple-ai.models-preview.v1')
     if (settingsTab === id) settingsTab = 'plugins'
   }
 
@@ -857,7 +868,13 @@
           </nav>
         {/if}
         {#if moduleError && (settingsTab === 'plugins' || selectedModule)}<p class="error-banner" role="alert">{moduleError}</p>{/if}
-        {#if selectedModule}
+        {#if import.meta.env.DEV && selectedModule?.manifest.id === modelsPreviewId}
+          {#await import('./lib/ModelsPreview.svelte') then loaded}
+            <loaded.default />
+          {:catch}
+            <p class="error-banner" role="alert">Не удалось открыть настройки моделей.</p>
+          {/await}
+        {:else if selectedModule}
           <div class="settings-content">
             <section class="settings-card">
               <strong>{selectedModule.manifest.label}</strong>

@@ -34,3 +34,32 @@ test('discovering a model is different from generating a reply, and generation c
   assert.equal(seen.model, 'swift')
   assert.deepEqual(seen.messages, [{ role: 'user', content: 'Ответь одним словом: готово.' }])
 })
+test('redirects are not followed, and invalid or empty responses are clear errors', async t => {
+  let redirected = 0
+  let mode = 'redirect'
+  const destination = createServer((_req, res) => { redirected++; res.end('{}') })
+  const server = createServer((_req, res) => {
+    res.setHeader('content-type', 'application/json')
+    if (mode === 'redirect') {
+      res.writeHead(307, { location: 'http://127.0.0.1:' + destination.address().port + '/unexpected' })
+      return res.end()
+    }
+    if (mode === 'invalid') return res.end('not json')
+    if (mode === 'large') return res.end(' '.repeat(256 * 1024 + 1))
+    if (mode === 'wrongShape') return res.end('{}')
+    res.end(JSON.stringify({ choices: [{ message: { content: '   ' } }] }))
+  })
+  t.after(() => Promise.all([destination, server].map(item => new Promise(resolve => item.close(resolve)))))
+  await Promise.all([destination, server].map(item => new Promise(resolve => item.listen(0, '127.0.0.1', resolve))))
+  const url = 'http://127.0.0.1:' + server.address().port
+  await assert.rejects(listModels(url), /Не удалось связаться/)
+  assert.equal(redirected, 0)
+  mode = 'invalid'
+  await assert.rejects(listModels(url), /не в формате JSON/)
+  mode = 'large'
+  await assert.rejects(listModels(url), /слишком большой/)
+  mode = 'wrongShape'
+  await assert.rejects(listModels(url), /не вернул список/)
+  mode = 'empty'
+  await assert.rejects(testReply(url, 'swift'), /не вернула текст/)
+})

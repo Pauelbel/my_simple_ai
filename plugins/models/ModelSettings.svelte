@@ -46,10 +46,11 @@
 
 <section class="settings-card models-settings" aria-labelledby="model-connection-title">
   <h2 id="model-connection-title">Локальная модель</h2>
-  <div class="presets" aria-label="Готовые примеры">
+  <div class="presets" aria-label="Готовые примеры" aria-describedby="model-presets-help">
     <button type="button" class="button" disabled={!!phase} onclick={() => setServer(modelPresets.strata)}>Пример Strata</button>
     <button type="button" class="button" disabled={!!phase} onclick={() => setServer(modelPresets.ollama)}>Пример Ollama</button>
   </div>
+  <p id="model-presets-help">Кнопки подставляют адрес по умолчанию. Проверь, что сервер запущен.</p>
   <label>
     Адрес сервера
     <input type="url" aria-describedby="model-address-help" placeholder="http://127.0.0.1:11434"
@@ -61,13 +62,14 @@
     Если сервер запущен на другом порту, впиши этот порт после двоеточия.
     Без порта используется стандартный HTTP-порт 80.
   </p>
-  <button type="button" class="button" disabled={!!phase || !profile.server.trim()} onclick={() => check('discovery')}>
+  <button type="button" class="button" disabled={!!phase || !profile.server.trim()} aria-describedby="model-discovery-help" onclick={() => check('discovery')}>
     {phase === 'discovery' ? 'Загружаю список…' : 'Найти модели'}
   </button>
+  <p id="model-discovery-help">Показывает, какие модели видит сервер, но не проверяет их ответы.</p>
   {#if models.length || profile.model}
     <label>
       Модель
-      <select value={profile.model} disabled={!!phase} onchange={(event) => {
+      <select aria-describedby="model-probe-help" value={profile.model} disabled={!!phase} onchange={(event) => {
         onChange({ ...profile, model: event.currentTarget.value })
         message = ''
       }}>
@@ -75,9 +77,10 @@
         {#each models as name (name)}<option value={name}>{name}</option>{/each}
       </select>
     </label>
-    <button type="button" class="button primary" disabled={!!phase || !profile.model} onclick={() => check('reply')}>
+    <button type="button" class="button primary" disabled={!!phase || !profile.model} aria-describedby="model-probe-help" onclick={() => check('reply')}>
       {phase === 'reply' ? 'Жду ответ…' : 'Проверить ответ'}
     </button>
+    <p id="model-probe-help">Короткий тестовый запрос к выбранной модели. История чата и заметки не отправляются.</p>
   {/if}
   {#if message}<p role={error ? 'alert' : 'status'} class:error>{message}</p>{/if}
 </section>

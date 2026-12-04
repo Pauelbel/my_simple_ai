@@ -1,5 +1,6 @@
 <script lang="ts">
   import { getCurrentWindow } from '@tauri-apps/api/window'
+  import { isTauri } from '@tauri-apps/api/core'
   import { onMount, tick } from 'svelte'
   import NotesSettings from './lib/NotesSettings.svelte'
   import GeneralSettings from './lib/GeneralSettings.svelte'
@@ -28,6 +29,10 @@
   const legacyModelsPreviewId = 'models-preview'
   type ModelsPackageHost = typeof import('./lib/dev-models-package')
   let packageHost: ModelsPackageHost | undefined
+  let nativeHost: typeof import('./lib/native-models') | undefined
+  let nativeLoaded = false
+  let nativeMutating = $state(false)
+  let nativeOffer = $state<CatalogPlugin>()
   let packageEntries = $state<Awaited<ReturnType<ModelsPackageHost['listModelsPackages']>>>([])
   let modelsPackage = $state<InstalledModule>()
   let allModules = $derived(modelsPackage ? [...modules, modelsPackage] : modules)
@@ -48,7 +53,10 @@
     return import.meta.env.DEV ? [...publicItems, ...devEntries] : publicItems
   }
   let legacyCatalog = $state<CatalogPlugin[]>(withDevPreview(bundledCatalog))
-  let catalog = $derived([...legacyCatalog, ...packageEntries.map(entry => packageHost!.asCatalogPlugin(entry))])
+  let catalog = $derived([...legacyCatalog,
+    ...packageEntries.map(entry => packageHost!.asCatalogPlugin(entry)),
+    ...(nativeOffer ? [nativeOffer] : []),
+  ])
   let catalogStatus = $state('')
   let catalogChecking = $state(false)
   let availablePluginUpdates = $derived(pluginUpdates(allModules, catalog))
@@ -61,7 +69,9 @@
       const problems = await Promise.all([
         fetchPluginCatalog().then(items => { legacyCatalog = withDevPreview(items); return '' },
           () => 'Не удалось загрузить каталог с GitHub. Показываю последний доступный список.'),
-        import.meta.env.DEV ? import('./lib/dev-models-package').then(refreshModelsPackages, () => 'Не удалось открыть менеджер пакетов.') : '',
+        import.meta.env.DEV ? import('./lib/dev-models-package').then(refreshModelsPackages, () => 'Не удалось открыть менеджер пакетов.') :
+          __MSA_MODELS_CANDIDATE__ && isTauri()
+            ? import('./lib/native-models').then(refreshNativeModels, () => 'Не удалось открыть менеджер пакетов.') : '',
       ])
       catalogStatus = problems.filter(Boolean).join(' ')
     } finally { catalogChecking = false }
@@ -89,7 +99,31 @@
     }
   }
 
+  async function refreshNativeModels(host: typeof import('./lib/native-models')) {
+    nativeHost = host
+    if (!nativeLoaded) {
+      try { modelsPackage = await host.current(); nativeLoaded = true }
+      catch { return 'Не удалось прочитать установленный пакет «Модели». Блокнот остаётся доступен.' }
+    }
+    try { nativeOffer = await host.offer(); return '' }
+    catch (reason) {
+      nativeOffer = undefined
+      return reason instanceof Error ? reason.message : 'Не удалось обновить каталог пакетов.'
+    }
+  }
+
+  async function changeNativePackage(action: () => Promise<InstalledModule | undefined>) {
+    if (nativeMutating) throw new Error('Дождитесь завершения предыдущей операции с плагином.')
+    nativeMutating = true
+    try { modelsPackage = await action() }
+    finally { nativeMutating = false }
+  }
+
   async function applyAvailablePlugin(plugin: CatalogPlugin) {
+    if (nativeHost && plugin.manifest.id === modelsPackageId) {
+      await changeNativePackage(() => nativeHost!.install(plugin.version))
+      return
+    }
     if (import.meta.env.DEV && plugin.manifest.id === modelsPackageId) {
       const entry = packageEntries.find(item => item.id === modelsPackageId && item.version === plugin.version)
       if (!entry || !packageHost) throw new Error('Версия пакета изменилась. Обновите список плагинов.')
@@ -129,21 +163,27 @@
     storeModules(registrableModule(modules, manifest))
   }
 
-  function reconnectModule(entry: InstalledModule) {
-    if (import.meta.env.DEV && entry.manifest.id === modelsPackageId) {
+  async function reconnectModule(entry: InstalledModule) {
+    if (nativeHost && entry.manifest.id === modelsPackageId) {
+      await changeNativePackage(() => nativeHost!.enable(true))
+    } else if (import.meta.env.DEV && entry.manifest.id === modelsPackageId) {
       storeModelsPackage({ ...entry, installed: true })
     } else installModule(entry.manifest)
   }
 
-  function disconnectModule(id: string) {
-    if (import.meta.env.DEV && id === modelsPackageId && modelsPackage) {
+  async function disconnectModule(id: string) {
+    if (nativeHost && id === modelsPackageId) {
+      await changeNativePackage(() => nativeHost!.enable(false))
+    } else if (import.meta.env.DEV && id === modelsPackageId && modelsPackage) {
       storeModelsPackage({ ...modelsPackage, installed: false })
     } else storeModules(modules.map(entry => entry.manifest.id === id ? { ...entry, installed: false } : entry))
     if (settingsTab === id) settingsTab = 'general'
   }
 
-  function deleteModule(id: string) {
-    if (import.meta.env.DEV && id === modelsPackageId) {
+  async function deleteModule(id: string) {
+    if (nativeHost && id === modelsPackageId) {
+      await changeNativePackage(async () => { await nativeHost!.remove(); return undefined })
+    } else if (import.meta.env.DEV && id === modelsPackageId) {
       if (!packageHost) throw new Error('Менеджер пакетов ещё не готов.')
       localStorage.removeItem(packageHost.modelProfileKey)
       storeModelsPackage(undefined)
@@ -941,7 +981,13 @@
           </nav>
         {/if}
         {#if moduleError && (settingsTab === 'plugins' || selectedModule)}<p class="error-banner" role="alert">{moduleError}</p>{/if}
-        {#if import.meta.env.DEV && selectedModule?.manifest.id === modelsPackageId}
+        {#if __MSA_MODELS_CANDIDATE__ && !import.meta.env.DEV && selectedModule?.manifest.id === modelsPackageId}
+          {#await import('./lib/ModelsNative.svelte') then loaded}
+            <loaded.default />
+          {:catch}
+            <p class="error-banner" role="alert">Не удалось открыть настройки «Моделей».</p>
+          {/await}
+        {:else if import.meta.env.DEV && selectedModule?.manifest.id === modelsPackageId}
           {#await import('./lib/ModelsPreview.svelte') then loaded}
             <loaded.default />
           {:catch}
@@ -986,7 +1032,7 @@
         {:else if settingsTab === 'notes'}
           <NotesSettings onChange={updateNotesFolder} disabled={updating} bind:busy={settingsBusy} />
         {:else if settingsTab === 'plugins'}
-          <NotebookModuleManager modules={allModules} {catalog} {catalogStatus} checking={catalogChecking} disabled={updating || settingsBusy}
+          <NotebookModuleManager modules={allModules} {catalog} {catalogStatus} checking={catalogChecking} disabled={updating || settingsBusy || nativeMutating}
             onReconnect={reconnectModule} onInstall={installModule} onDisconnect={disconnectModule} onDelete={deleteModule}
             onApply={applyAvailablePlugin} onRefresh={refreshCatalog} />
         {:else}

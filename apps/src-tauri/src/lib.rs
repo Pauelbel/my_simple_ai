@@ -7,6 +7,8 @@ use tauri::Manager;
 #[link(name = "resource")]
 extern "C" {}
 
+#[cfg(feature = "models-host")]
+mod models_host;
 mod notes;
 mod updates;
 
@@ -39,12 +41,26 @@ pub fn run() {
                 app.handle()
                     .plugin(tauri_plugin_updater::Builder::new().build())?;
             }
+            #[cfg(feature = "models-host")]
+            app.manage(models_host::ModelsHost::default());
             app.manage(notes::initialize(app.handle())?);
             Ok(())
         })
         .invoke_handler(|invoke| {
             if invoke.message.webview().label() != "main" {
                 return false;
+            }
+            #[cfg(feature = "models-host")]
+            if invoke.message.command().starts_with("plugin_models_") {
+                let handle: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+                    models_host::plugin_models_offer,
+                    models_host::plugin_models_current,
+                    models_host::plugin_models_install,
+                    models_host::plugin_models_enable,
+                    models_host::plugin_models_remove,
+                    models_host::plugin_models_request,
+                ];
+                return handle(invoke);
             }
             let handle: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
                 notes::list_library,

@@ -10,11 +10,11 @@
     checking: boolean
     disabled: boolean
     onApply: (plugin: CatalogPlugin) => void | Promise<void>
-    onReconnect: (entry: InstalledModule) => void
+    onReconnect: (entry: InstalledModule) => void | Promise<void>
     onRefresh: () => void
     onInstall: (manifest: ModulePackage) => void
-    onDisconnect: (id: string) => void
-    onDelete: (id: string) => void
+    onDisconnect: (id: string) => void | Promise<void>
+    onDelete: (id: string) => void | Promise<void>
   } = $props()
 
   let input: HTMLInputElement
@@ -35,27 +35,24 @@
     void deleteDialog?.open('Плагин «' + entry.manifest.label + '» и его настройки будут удалены. При повторном подключении настройки начнутся с исходных.')
   }
 
-  function confirmDeletion() {
+  async function confirmDeletion() {
     if (pendingDeletion && !busy) {
-      onDelete(pendingDeletion)
+      await onDelete(pendingDeletion)
       pendingDeletion = undefined
     }
   }
 
   function reconnect(entry: InstalledModule) {
-    try {
-      onReconnect(entry)
-      error = ''
-    } catch (reason) { error = reason instanceof Error ? reason.message : String(reason) }
+    return runAction(() => onReconnect(entry))
   }
 
   let updates = $derived(pluginUpdates(modules, catalog))
 
-  async function apply(plugin: CatalogPlugin) {
+  async function runAction(action: () => void | Promise<void>) {
     if (busy) return
     applying = true
     error = ''
-    try { await onApply(plugin) }
+    try { await action() }
     catch (reason) { error = reason instanceof Error ? reason.message : String(reason) }
     finally { applying = false }
   }
@@ -89,10 +86,8 @@
     }
   }
 
-  function disconnect(id: string) {
-    try { onDisconnect(id); error = '' }
-    catch (reason) { error = reason instanceof Error ? reason.message : String(reason) }
-  }
+  function apply(plugin: CatalogPlugin) { return runAction(() => onApply(plugin)) }
+  function disconnect(id: string) { return runAction(() => onDisconnect(id)) }
 </script>
 
 <div class="settings-content">
@@ -104,7 +99,7 @@
     </div>
     {#if catalogStatus}<p role="status">{catalogStatus}</p>{/if}
     {#if error}<p class="status error" role="alert">{error}</p>{/if}
-    {#if applying}<p role="status">Проверяю пакет и сохраняю его настройки…</p>{/if}
+    {#if applying}<p role="status">Применяю изменение…</p>{/if}
     {#each available as plugin (plugin.manifest.id)}
       <div class="module-entry plugin-row">
         <div>

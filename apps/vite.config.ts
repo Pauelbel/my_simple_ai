@@ -5,7 +5,8 @@ import { autotestsDevTransport } from '../plugins/autotests/dev-transport.mjs'
 
 import { pluginPackagesDevTransport } from '../plugins/models/dev-package-transport.mjs'
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
+  define: { __MSA_MODELS_CANDIDATE__: JSON.stringify(command === 'build' && process.env.VITE_MSA_MODELS_HOST === 'candidate') },
   plugins: [svelte(), modelsDevTransport(), autotestsDevTransport(), pluginPackagesDevTransport()],
   resolve: { dedupe: ['svelte'] },
   clearScreen: false,
@@ -20,4 +21,4 @@ export default defineConfig({
     target: 'es2022',
     sourcemap: false,
   },
-})
+}))

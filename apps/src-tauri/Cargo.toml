@@ -1,6 +1,6 @@
 [package]
 name = "my-simple-ai"
-version = "1.0.0"
+version = "1.1.0"
 description = "Local Markdown workspace"
 authors = ["My Simple AI contributors"]
 edition = "2021"
@@ -13,6 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.5.3", features = [] }
 
 [features]
+default = ["models-host"]
 models-host = ['dep:base64', 'dep:reqwest', 'dep:ring', 'dep:rustls']
 
 [dependencies]

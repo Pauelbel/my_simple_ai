@@ -6,6 +6,16 @@
 
 ## Запуск в Windows
 
+Чтобы запустить проверку **из приложения**, установи Microsoft Edge и Python, затем выполни в PowerShell:
+
+    $venv = Join-Path $env:LOCALAPPDATA 'MySimpleAI/qa-venv'
+    py -m venv $venv
+    & "$venv/Scripts/python.exe" -m pip install -r https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/tags/plugin-autotests-v1.0.0/plugins/autotests/requirements.txt
+
+Приложение находит это окружение автоматически. Для другого окружения задай переменную пользователя MSA_QA_PYTHON с полным путём к его python.exe и перезапусти приложение.
+
+### Запуск из исходников
+
 Нужны Python, установленные зависимости из этого каталога и Microsoft Edge. Браузер запускается без окна. При отдельном установленном Chrome можно в каждой команде указать --channel chrome. Для Playwright Chromium используйте --channel bundled после установки браузера.
 
 Из корня репозитория в PowerShell:

@@ -1,14 +1,14 @@
 {
   "name": "my-simple-ai-desktop",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
     "test": "node --test \"../tests/*.test.mjs\"",
     "pretest:e2e": "vite build",
-    "test:e2e": "node --test \"../tests/e2e/core-*.test.mjs\"",
+    "test:e2e": "node --test --test-concurrency=1 \"../tests/e2e/*.test.mjs\"",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "tauri": "tauri"
   },

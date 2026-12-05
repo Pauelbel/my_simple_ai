@@ -7,6 +7,7 @@ dist/
 /data/speech-models/
 *.egg-info/
 node_modules/
+.vite/
 /apps/src-tauri/target/
 /apps/src-tauri/gen/
 release-packages/

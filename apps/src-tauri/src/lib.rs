@@ -10,6 +10,10 @@ extern "C" {}
 #[cfg(feature = "models-host")]
 mod models_host;
 mod notes;
+#[cfg(feature = "models-host")]
+mod release_actions;
+#[cfg(feature = "models-host")]
+mod release_plugins;
 mod updates;
 
 fn write_app_json<T: Serialize + ?Sized>(file: &Path, value: &T) -> std::io::Result<()> {
@@ -23,7 +27,26 @@ fn write_app_json<T: Serialize + ?Sized>(file: &Path, value: &T) -> std::io::Res
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<tauri::Wry, ()>::new("workspace-navigation")
+            .on_navigation(|_, url| {
+                tauri::is_dev()
+                    || (url.scheme() == "http"
+                        && url.host_str() == Some("tauri.localhost")
+                        && url.port().is_none())
+                    || url.as_str() == "about:blank"
+            })
+            .build(),
+    );
+    #[cfg(feature = "models-host")]
+    let builder = builder
+        .manage(release_plugins::ReleasePlugins::default())
+        .register_uri_scheme_protocol("msa-plugin", |context, request| {
+            release_plugins::release_asset(context.app_handle(), request)
+        });
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
@@ -49,6 +72,34 @@ pub fn run() {
         .invoke_handler(|invoke| {
             if invoke.message.webview().label() != "main" {
                 return false;
+            }
+            // In a packaged Windows app the IPC fetch carries the WebView2 Origin.
+            // Sandboxed plugin frames have an opaque origin and use only their MessagePort.
+            #[cfg(windows)]
+            if !tauri::is_dev()
+                && invoke
+                    .message
+                    .headers()
+                    .get("origin")
+                    .and_then(|v| v.to_str().ok())
+                    != Some("http://tauri.localhost")
+            {
+                return false;
+            }
+            #[cfg(feature = "models-host")]
+            if invoke.message.command().starts_with("release_") {
+                let handle: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+                    release_plugins::release_offers,
+                    release_plugins::release_current,
+                    release_plugins::release_install,
+                    release_plugins::release_install_file,
+                    release_plugins::release_enable,
+                    release_plugins::release_remove,
+                    release_actions::release_model_request,
+                    release_actions::release_qa_demo,
+                    release_actions::release_qa_project,
+                ];
+                return handle(invoke);
             }
             #[cfg(feature = "models-host")]
             if invoke.message.command().starts_with("plugin_models_") {

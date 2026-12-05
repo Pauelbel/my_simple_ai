@@ -1,0 +1,56 @@
+import { invoke } from '@tauri-apps/api/core'
+import type { CatalogPlugin, InstalledModule } from './module-settings'
+
+const ids = ['models', 'chat', 'memory', 'autotests'] as const
+export type PluginId = typeof ids[number]
+export function isPluginId(value: unknown): value is PluginId {
+  return ids.some(id => value === id)
+}
+// A local schema-1 settings module may already have the same plain ID.
+export function releaseId(tab: string | undefined) {
+  const id = tab?.startsWith('package:') && tab.slice(8)
+  return isPluginId(id) ? id : undefined
+}
+
+type Listing = { id: PluginId; version: string; label: string; description: string }
+type Receipt = Listing & { enabled: boolean }
+function asOffer(entry: Listing): CatalogPlugin {
+  return { version: entry.version, manifest: {
+    schemaVersion: 1, id: 'package:' + entry.id, label: entry.label, description: entry.description,
+    setting: { label: entry.label, default: true },
+  } }
+}
+function installed(entry: Receipt): InstalledModule {
+  return { ...asOffer(entry), installed: entry.enabled, value: true }
+}
+export async function offers() { return (await invoke<Listing[]>('release_offers')).map(asOffer) }
+export async function current() { return (await invoke<Receipt[]>('release_current')).map(installed) }
+export async function install(id: PluginId, version: string) {
+  return installed(await invoke<Receipt>('release_install', { id, version }))
+}
+export async function installFile(source: string) {
+  return installed(await invoke<Receipt>('release_install_file', { source }))
+}
+export async function enable(id: PluginId, enabled: boolean) {
+  return installed(await invoke<Receipt>('release_enable', { id, enabled }))
+}
+function dataKey(id: PluginId) { return 'my-simple-ai.plugins.release.' + id + '.v1' }
+export function readData(id: PluginId) { return localStorage.getItem(dataKey(id)) }
+export function saveData(id: PluginId, data: unknown) {
+  if (typeof data !== 'string' || data.length > 2 * 1024 * 1024) throw Error('Данные плагина превышают допустимый размер.')
+  localStorage.setItem(dataKey(id), data)
+}
+export async function remove(id: PluginId) {
+  await invoke('release_remove', { id })
+  localStorage.removeItem(dataKey(id))
+}
+export function profile() {
+  const raw = readData('models')
+  if (raw) {
+    try {
+      const saved = JSON.parse(raw)
+      if (typeof saved?.server === 'string' && typeof saved?.model === 'string') return { server: saved.server, model: saved.model }
+    } catch { /* History and memory remain accessible while the model profile is reconfigured. */ }
+  }
+  return { server: '', model: '' }
+}

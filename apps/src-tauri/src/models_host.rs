@@ -80,7 +80,7 @@ pub struct Installed {
     tab: Tab,
 }
 
-fn parse_version(input: &str) -> Option<[u16; 3]> {
+pub(crate) fn parse_version(input: &str) -> Option<[u16; 3]> {
     let mut out = [0; 3];
     let mut parts = input.split('.');
     for value in &mut out {
@@ -104,7 +104,7 @@ fn pkg_url(version: &str) -> Result<String> {
     ))
 }
 
-fn b64(input: &str, limit: usize) -> Option<Vec<u8>> {
+pub(crate) fn b64(input: &str, limit: usize) -> Option<Vec<u8>> {
     if input.len() > limit.div_ceil(3) * 4 {
         return None;
     }
@@ -152,7 +152,7 @@ fn catalog_entry(key: &[u8], raw: &[u8]) -> Result<Option<Entry>> {
     Ok(found)
 }
 
-fn hex_digest(raw: &[u8]) -> String {
+pub(crate) fn hex_digest(raw: &[u8]) -> String {
     digest::digest(&digest::SHA256, raw)
         .as_ref()
         .iter()
@@ -160,7 +160,7 @@ fn hex_digest(raw: &[u8]) -> String {
         .collect()
 }
 
-fn label_ok(label: &str, max: usize) -> bool {
+pub(crate) fn label_ok(label: &str, max: usize) -> bool {
     !label.trim().is_empty() && label.encode_utf16().count() <= max &&
         !label.chars().any(|c| matches!(c, '\u{0000}'..='\u{001f}' | '\u{007f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
 }
@@ -223,7 +223,7 @@ fn app_file(app: &AppHandle) -> Result<PathBuf> {
         .map_err(|_| STORAGE_ERROR.into())
 }
 
-fn http_client(loopback: bool, seconds: u64) -> Result<reqwest::Client> {
+pub(crate) fn http_client(loopback: bool, seconds: u64) -> Result<reqwest::Client> {
     // Match the existing updater TLS provider; do not enable another provider.
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -240,13 +240,16 @@ fn http_client(loopback: bool, seconds: u64) -> Result<reqwest::Client> {
         .map_err(|_| "Не удалось открыть HTTP-подключение.".into())
 }
 
-async fn read_response(
+pub(crate) async fn read_response(
     mut response: reqwest::Response,
     limit: usize,
     source: &str,
 ) -> Result<Vec<u8>> {
     if !response.status().is_success() {
         return Err(format!("{source}: HTTP {}.", response.status().as_u16()));
+    }
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return Err(format!("{source}: ответ слишком большой."));
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response
@@ -397,6 +400,37 @@ fn normalize_endpoint(server: &str) -> Result<String> {
 pub enum ModelAction {
     List,
     Probe,
+    Reply,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatMessage {
+    role: String,
+    content: String,
+}
+
+fn check_messages(messages: &[ChatMessage]) -> Result<()> {
+    let valid = (1..=36).contains(&messages.len())
+        && messages
+            .last()
+            .is_some_and(|m| m.role == "user" && !m.content.trim().is_empty())
+        && messages
+            .iter()
+            .all(|m| matches!(m.role.as_str(), "user" | "assistant" | "system"))
+        && messages
+            .iter()
+            .map(|m| m.content.encode_utf16().count())
+            .sum::<usize>()
+            <= 96_000;
+    if valid {
+        Ok(())
+    } else {
+        Err(
+            "Нужно сообщение пользователя. Сократите длинную переписку или начните новый диалог."
+                .into(),
+        )
+    }
 }
 
 #[derive(Serialize)]
@@ -411,18 +445,46 @@ async fn model_request(
     server: &str,
     model: Option<&str>,
 ) -> Result<ModelReply> {
+    request_with_messages(action, server, model, None).await
+}
+
+pub(crate) async fn request_with_messages(
+    action: ModelAction,
+    server: &str,
+    model: Option<&str>,
+    messages: Option<&[ChatMessage]>,
+) -> Result<ModelReply> {
     let endpoint = normalize_endpoint(server)?;
-    let client = http_client(true, 30)?;
+    let client = http_client(
+        true,
+        if matches!(action, ModelAction::Reply) {
+            120
+        } else {
+            30
+        },
+    )?;
     let request = match action {
         ModelAction::List => client.get(format!("{endpoint}/models")),
-        ModelAction::Probe => {
+        ModelAction::Probe | ModelAction::Reply => {
             let name = model
                 .filter(|v| label_ok(v, 200))
                 .ok_or("Сначала выберите модель.")?;
-            client.post(format!("{endpoint}/chat/completions")).json(&serde_json::json!({
-                "model": name, "messages": [{"role":"user","content":"Ответь одним словом: готово."}],
-                "stream": false, "max_tokens": 64,
-            }))
+            let probe = [ChatMessage {
+                role: "user".into(),
+                content: "Ответь одним словом: готово.".into(),
+            }];
+            let (dialogue, tokens) = if matches!(action, ModelAction::Reply) {
+                let dialogue = messages.unwrap_or_default();
+                check_messages(dialogue)?;
+                (dialogue, 1024)
+            } else {
+                (probe.as_slice(), 64)
+            };
+            client
+                .post(format!("{endpoint}/chat/completions"))
+                .json(&serde_json::json!({
+                    "model": name, "messages": dialogue, "stream": false, "max_tokens": tokens,
+                }))
         }
     };
     let response = request.send().await.map_err(|_| {
@@ -451,13 +513,22 @@ async fn model_request(
             }
             Ok(ModelReply::List(ids))
         }
-        ModelAction::Probe => {
+        ModelAction::Probe | ModelAction::Reply => {
             let reply = value["choices"][0]["message"]["content"]
                 .as_str()
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
                 .ok_or("Модель не вернула текст ответа.")?;
-            Ok(ModelReply::Probe(reply.chars().take(500).collect()))
+            if matches!(action, ModelAction::Reply) {
+                if reply.encode_utf16().count() > 24_000 {
+                    return Err(
+                        "Ответ модели слишком длинный. Попросите более короткий ответ.".into(),
+                    );
+                }
+                Ok(ModelReply::Probe(reply.to_owned()))
+            } else {
+                Ok(ModelReply::Probe(reply.chars().take(500).collect()))
+            }
         }
     }
 }

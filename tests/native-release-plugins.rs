@@ -1,0 +1,149 @@
+use super::*;
+use ring::signature::{Ed25519KeyPair, KeyPair};
+use serde_json::json;
+
+fn test_key() -> Ed25519KeyPair {
+    let bytes = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+    Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap()
+}
+
+fn sign_catalog(key: &Ed25519KeyPair, entries: &[serde_json::Value]) -> Vec<u8> {
+    let payload = serde_json::to_vec(&json!({"schemaVersion": 3, "plugins": entries})).unwrap();
+    let signed = key.sign(&[CONTEXT, payload.as_slice()].concat());
+    serde_json::to_vec(&json!({
+        "payload": STANDARD.encode(payload), "signature": STANDARD.encode(signed.as_ref())
+    }))
+    .unwrap()
+}
+
+fn fixture(id: &str, version: &str) -> (Vec<u8>, serde_json::Value) {
+    let mut files = BTreeMap::new();
+    if id == "autotests" {
+        for name in QA_FILES {
+            files.insert(name, "fixture");
+        }
+    }
+    let package = serde_json::to_vec(&json!({
+        "apiVersion": 1, "id": id, "version": version,
+        "script": "document.getElementById('app').textContent='ok';", "style": "button{}", "files": files
+    })).unwrap();
+    let offer = json!({"id": id, "version": version, "sha256": hex_digest(&package),
+        "label": id, "description": "Fixture plugin"});
+    (package, offer)
+}
+
+#[test]
+fn each_release_verifies_offline_and_a_copy_cannot_activate_another_plugin() {
+    let dir = tempfile::tempdir().unwrap();
+    let signer = test_key();
+    let key = signer.public_key().as_ref();
+    for id in IDS {
+        let file = dir.path().join(id);
+        let (bytes, entry) = fixture(id, "1.0.0");
+        let envelope = sign_catalog(&signer, &[entry]);
+        let current = commit(&file, id, key, &envelope, &bytes).unwrap();
+        assert!(current.enabled);
+        assert_eq!(current.version, "1.0.0");
+        assert_eq!(load(&file, id, key).unwrap().unwrap().package.id, id);
+        assert!(load(&file, "another-id", key).is_err());
+        assert!(load(&file, id, &[0; 32]).is_err());
+        assert!(commit(&file, id, key, &envelope, b"tampered").is_err());
+        assert!(commit(&file, id, key, &envelope, &bytes).is_err());
+        assert!(set_enabled(&file, id, key, false).is_ok());
+        let (new, entry) = fixture(id, "1.0.1");
+        let updated = sign_catalog(&signer, &[entry]);
+        assert!(!commit(&file, id, key, &updated, &new).unwrap().enabled);
+        assert!(commit(&file, id, key, &envelope, &bytes).is_err());
+        assert!(set_enabled(&file, id, key, true).unwrap().enabled);
+        assert_eq!(load(&file, id, key).unwrap().unwrap().info.version, "1.0.1");
+    }
+}
+
+#[test]
+fn signed_data_still_must_match_known_ids_versions_and_file_names() {
+    let signer = test_key();
+    let key = signer.public_key().as_ref();
+    let (bytes, entry) = fixture("chat", "1.0.0");
+    assert!(entries(key, &sign_catalog(&signer, &[entry.clone(), entry.clone()])).is_err());
+    for (field, invalid) in [
+        ("id", "../chat"),
+        ("version", "1.0.0/extra"),
+        ("sha256", "abcd"),
+    ] {
+        let mut bad = entry.clone();
+        bad[field] = json!(invalid);
+        assert!(entries(key, &sign_catalog(&signer, &[bad])).is_err());
+    }
+    for id in IDS {
+        let (mut pkg, mut offer) = fixture(id, "1.0.0");
+        let mut value: serde_json::Value = serde_json::from_slice(&pkg).unwrap();
+        value["files"]["../../outside.py"] = json!("foreign");
+        pkg = serde_json::to_vec(&value).unwrap();
+        offer["sha256"] = json!(hex_digest(&pkg));
+        assert!(verify(id, key, &sign_catalog(&signer, &[offer]), &pkg).is_err());
+    }
+    assert!(verify("models", key, &sign_catalog(&signer, &[entry]), &bytes).is_err());
+}
+
+#[test]
+fn only_the_three_explicit_ui_assets_have_routes() {
+    assert_eq!(
+        asset_route("/models/index.html"),
+        Some(("models", "index.html"))
+    );
+    for path in [
+        "/models/runner.py",
+        "/models/../chat/plugin.js",
+        "/chat/plugin.js/index.html",
+        "/chat/%2e%2e/plugin.js",
+        "/CHAT/plugin.css",
+        "/unknown/index.html",
+        "/models/",
+    ] {
+        assert_eq!(asset_route(path), None, "{path}");
+    }
+}
+
+#[test]
+fn repair_and_confirmed_removal_only_touch_the_selected_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let keypair = test_key();
+    let key = keypair.public_key().as_ref();
+    let file = receipt_file(dir.path(), "chat").unwrap();
+    let sibling = receipt_file(dir.path(), "memory").unwrap();
+    let data = dir.path().join("notes.md");
+    fs::write(&sibling, b"other-plugin").unwrap();
+    fs::write(&data, b"existing-note").unwrap();
+    fs::write(&file, b"damaged").unwrap();
+    let (bytes, entry) = fixture("chat", "1.0.0");
+    let envelope = sign_catalog(&keypair, &[entry]);
+    assert!(commit(&file, "chat", key, &envelope, b"bad").is_err());
+    assert_eq!(fs::read(&file).unwrap(), b"damaged");
+    assert!(
+        commit(&file, "chat", key, &envelope, &bytes)
+            .unwrap()
+            .enabled
+    );
+    assert!(remove_receipt(dir.path(), "../notes.md").is_err());
+    remove_receipt(dir.path(), "chat").unwrap();
+    remove_receipt(dir.path(), "chat").unwrap();
+    assert!(load(&file, "chat", key).unwrap().is_none());
+    assert_eq!(fs::read(&sibling).unwrap(), b"other-plugin");
+    assert_eq!(fs::read(&data).unwrap(), b"existing-note");
+}
+
+#[test]
+fn native_installer_accepts_every_published_file_and_reopens_it_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let envelope = fs::read(packages.join("catalog-v3.signed.json")).unwrap();
+    let key = trusted_key().unwrap();
+    for id in IDS {
+        let bytes = fs::read(packages.join(id).join("package.json")).unwrap();
+        let file = receipt_file(dir.path(), id).unwrap();
+        assert!(commit(&file, id, &key, &envelope, &bytes).unwrap().enabled);
+        let checked = load(&file, id, &key).unwrap().unwrap();
+        assert_eq!(checked.info.id, id);
+        assert!(!checked.package.style.is_empty());
+    }
+}

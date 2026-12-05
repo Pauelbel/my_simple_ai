@@ -79,6 +79,24 @@ fn loopback_only_no_ipv4_shorthand_paths_credentials_invalid_port_or_other_schem
 }
 
 #[test]
+fn chat_payload_is_bounded_and_only_forwards_dialogue_text() {
+    let message = |role: &str, content: &str| ChatMessage {
+        role: role.to_owned(),
+        content: content.to_owned(),
+    };
+    let valid = [message("system", "Стиль"), message("user", "Привет!")];
+    assert!(check_messages(&valid).is_ok());
+    assert!(check_messages(&[]).is_err());
+    assert!(check_messages(&[message("assistant", "Ответ")]).is_err());
+    assert!(check_messages(&[message("tool", "command"), message("user", "go")]).is_err());
+    assert!(check_messages(&[message("user", &"ю".repeat(96001))]).is_err());
+    assert!(
+        serde_json::from_str::<ChatMessage>(r#"{"role":"user","content":"Hi","tools":[]}"#)
+            .is_err()
+    );
+}
+
+#[test]
 #[ignore = "read-only smoke against a public GitHub tag; opt in"]
 fn live_tag_download_uses_native_transport() {
     let url = "https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/tags/v1.0.0/plugins/catalog.json";

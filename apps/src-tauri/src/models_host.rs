@@ -463,8 +463,8 @@ pub(crate) async fn request_with_messages(
             30
         },
     )?;
-    let request = match action {
-        ModelAction::List => client.get(format!("{endpoint}/models")),
+    let value = match action {
+        ModelAction::List => model_json(client.get(format!("{endpoint}/models"))).await?,
         ModelAction::Probe | ModelAction::Reply => {
             let name = model
                 .filter(|v| label_ok(v, 200))
@@ -478,21 +478,30 @@ pub(crate) async fn request_with_messages(
                 check_messages(dialogue)?;
                 (dialogue, 1024)
             } else {
-                (probe.as_slice(), 64)
+                (probe.as_slice(), 256)
             };
-            client
+            let request = |max_tokens| {
+                client
                 .post(format!("{endpoint}/chat/completions"))
                 .json(&serde_json::json!({
-                    "model": name, "messages": dialogue, "stream": false, "max_tokens": tokens,
+                    "model": name, "messages": dialogue, "stream": false, "max_tokens": max_tokens,
                 }))
+            };
+            let first = model_json(request(tokens)).await?;
+            let choice = &first["choices"][0];
+            // Some local models use their first output tokens for reasoning.
+            if matches!(action, ModelAction::Probe)
+                && choice["finish_reason"] == "length"
+                && choice["message"]["content"]
+                    .as_str()
+                    .is_none_or(|s| s.trim().is_empty())
+            {
+                model_json(request(1024)).await?
+            } else {
+                first
+            }
         }
     };
-    let response = request.send().await.map_err(|_| {
-        "Локальный сервер недоступен. Проверьте адрес и убедитесь, что сервер запущен."
-    })?;
-    let bytes = read_response(response, 256 * 1024, "Локальный сервер").await?;
-    let value: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|_| "Локальный сервер не вернул JSON.")?;
     match action {
         ModelAction::List => {
             let list = value["data"]
@@ -531,6 +540,14 @@ pub(crate) async fn request_with_messages(
             }
         }
     }
+}
+
+async fn model_json(request: reqwest::RequestBuilder) -> Result<serde_json::Value> {
+    let response = request.send().await.map_err(|_| {
+        "Локальный сервер недоступен. Проверьте адрес и убедитесь, что сервер запущен."
+    })?;
+    let bytes = read_response(response, 256 * 1024, "Локальный сервер").await?;
+    serde_json::from_slice(&bytes).map_err(|_| "Локальный сервер не вернул JSON.".into())
 }
 
 #[tauri::command]

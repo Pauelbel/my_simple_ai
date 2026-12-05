@@ -121,6 +121,11 @@ fn native_loopback_probes_only_fixed_routes_and_recovers_from_http_502() {
             (
                 "POST /v1/chat/completions ",
                 "200 OK",
+                r#"{"choices":[{"finish_reason":"length","message":{"content":""}}]}"#,
+            ),
+            (
+                "POST /v1/chat/completions ",
+                "200 OK",
                 r#"{"choices":[{"message":{"content":"Готово"}}]}"#,
             ),
         ] {

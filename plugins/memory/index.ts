@@ -2,7 +2,9 @@ import { UserMemory, localMemoryEndpoint, memoryContext } from './memory.ts'
 import type { ExtractMemory, MemoryCategory, MemoryFact } from './memory.ts'
 
 export const memoryStorageKey = 'my-simple-ai.plugins.memory.v1'
-export type MemoryStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+export type MemoryStorage = Pick<Storage, 'getItem' | 'removeItem'> & {
+  setItem: (key: string, value: string) => void | Promise<void>
+}
 
 /** One instance per profile. No global storage, network client, or chat hooks. */
 export class MemoryPlugin {
@@ -33,7 +35,7 @@ export class MemoryPlugin {
       },
       write: async state => {
         assertActive()
-        this.storage.setItem(memoryStorageKey, JSON.stringify(state))
+        await this.storage.setItem(memoryStorageKey, JSON.stringify(state))
       },
     })
     this.session = { memory, cancellation }

@@ -148,9 +148,11 @@
       {#if !chats.length}<option value="">Нет диалогов</option>{/if}
       {#each chats as chat, index (chat.id)}<option value={chat.id}>{title(chat, index)}</option>{/each}
     </select>
-    <button class="button" type="button" disabled={!plugin} onclick={() => act(() => { current = plugin?.createConversation() ?? '' })}>Новый диалог</button>
+    <button class="button" type="button" title="Открыть пустой диалог и сохранить его на этом устройстве."
+      disabled={!plugin} onclick={() => act(() => { current = plugin?.createConversation() ?? '' })}>Новый диалог</button>
     {#if selected}
-      <button class="button delete" type="button" disabled={sending} onclick={() => requestDelete('chat', current)}>Удалить диалог</button>
+      <button class="button delete" type="button" title="Подтвердить удаление переписки и черновика этого диалога."
+        disabled={sending} onclick={() => requestDelete('chat', current)}>Удалить диалог</button>
     {/if}
   </div>
   <p id={scope + '-chat-help'}>Выбери беседу, чтобы вернуться к её истории и черновику.</p>
@@ -181,13 +183,14 @@
       <p id={scope + '-attach-help'}>Передаётся только выбранный навык и только вместе с этим запросом.</p>
       {#if memory}
         <label class="memory-check">
-          <input type="checkbox" bind:checked={useMemory} />
+          <input type="checkbox" bind:checked={useMemory} aria-describedby={scope + '-memory-help'} />
           Использовать память в этой беседе
         </label>
-        <p>Использует доступный контекст памяти. Можно выключить перед отправкой.</p>
+        <p id={scope + '-memory-help'}>Приложит подходящие факты к запросу и предложит памяти сохранить новые факты из сообщения.</p>
       {/if}
       {#if !model}<p role="status">Чтобы получить ответ, выбери модель в настройках «Модели». Историю и навыки можно открыть без неё.</p>{/if}
-      <button class="button primary" type="submit" disabled={!model || sending || !selected.draft.trim()}>
+      <button class="button primary" type="submit" title="Передать сообщение и историю текущей беседы выбранной локальной модели."
+        disabled={!model || sending || !selected.draft.trim()}>
         {sending ? 'Жду ответ…' : 'Отправить'}
       </button>
     </form>
@@ -198,18 +201,22 @@
   <h2 id={scope + '-skills-title'}>Навыки</h2>
   <p>Навык — это текстовая инструкция для модели, например «Отвечай кратко». Команды и действия он не запускает.</p>
   <label for={scope + '-edit-skill'}>Редактировать навык</label>
-  <select id={scope + '-edit-skill'} value={editingSkill} onchange={event => selectSkillForEdit(event.currentTarget.value)}>
+  <select id={scope + '-edit-skill'} title="Выбери сохранённый навык для правки или создай новый." value={editingSkill} onchange={event => selectSkillForEdit(event.currentTarget.value)}>
     <option value="">Новый навык</option>
     {#each skills as skill (skill.id)}<option value={skill.id}>{skill.name}</option>{/each}
   </select>
   <form class="compose" onsubmit={saveSkill}>
     <label for={scope + '-skill-name'}>Название навыка</label>
-    <input id={scope + '-skill-name'} bind:value={skillName} maxlength="120" placeholder="Например, краткий ответ" required />
+    <input id={scope + '-skill-name'} title="Это название появится в списке навыков. Например, краткий ответ."
+      bind:value={skillName} maxlength="120" placeholder="Например, краткий ответ" required />
     <label for={scope + '-skill-text'}>Инструкция</label>
-    <textarea id={scope + '-skill-text'} bind:value={skillText} maxlength="24000" rows="3" placeholder="Например, отвечай в двух предложениях." required></textarea>
+    <textarea id={scope + '-skill-text'} title="Эту инструкцию модель получит при выборе навыка. Например, отвечай в двух предложениях."
+      bind:value={skillText} maxlength="24000" rows="3" placeholder="Например, отвечай в двух предложениях." required></textarea>
     <div class="topline">
-      <button class="button" type="submit" disabled={!plugin || !skillName.trim() || !skillText.trim()}>Сохранить навык</button>
-      {#if editingSkill}<button class="button delete" type="button" onclick={() => requestDelete('skill', editingSkill)}>Удалить навык</button>{/if}
+      <button class="button" type="submit" title="Сохранить название и инструкцию на этом устройстве."
+        disabled={!plugin || !skillName.trim() || !skillText.trim()}>Сохранить навык</button>
+      {#if editingSkill}<button class="button delete" type="button" title="Открыть подтверждение удаления выбранного навыка."
+        onclick={() => requestDelete('skill', editingSkill)}>Удалить навык</button>{/if}
     </div>
   </form>
 </section>

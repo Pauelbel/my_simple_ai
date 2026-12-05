@@ -1,0 +1,3 @@
+/plugins/*/package.json text eol=lf
+/plugins/catalog-*.json text eol=lf
+/plugins/catalog-publisher.pub text eol=lf

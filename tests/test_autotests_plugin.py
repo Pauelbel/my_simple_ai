@@ -12,7 +12,7 @@ sys.path.insert(0, str(AUTOTESTS))
 from demo_recorder import record, render
 from qa_suite import ScenarioLibrary
 from report_export import export, find_allure, run_details, stage_run
-from runner import run
+from runner import desktop_run, run
 
 
 def test_record_run_failure_diagnostics_and_isolated_reports(tmp_path):
@@ -62,6 +62,32 @@ def test_local_selection_rejects_hooks_and_outside_paths(tmp_path):
     assert not (tmp_path / "runs").exists()
     with pytest.raises(ValueError):
         render("fixture.html", ["some')"], "Approved")
+
+
+def test_run_preserves_project_artifacts_and_cannot_import_pytest_from_project(tmp_path):
+    scenarios = tmp_path / "scenarios"
+    scenarios.mkdir()
+    (scenarios / "test_local.py").write_text("def test_local(): assert 1 + 1 == 2\n", encoding="utf-8")
+    (tmp_path / "pytest.py").write_text("raise RuntimeError('wrong pytest')\n", encoding="utf-8")
+    prior = tmp_path / "test-results" / "keep.txt"
+    prior.parent.mkdir()
+    prior.write_text("keep", encoding="utf-8")
+    directory, code = run(tmp_path, ["test_local.py"], failure_media=False)
+    assert code == 0, (directory / "pytest.log").read_text(encoding="utf-8")
+    assert prior.read_text(encoding="utf-8") == "keep"
+
+
+def test_desktop_selection_runs_only_selected_scenario_and_reports_failure(tmp_path):
+    scenarios = tmp_path / "scenarios"
+    scenarios.mkdir()
+    (scenarios / "conftest.py").write_text("raise RuntimeError('unselected hook')", encoding="utf-8")
+    (scenarios / "test_sibling.py").write_text("raise RuntimeError('unselected test')", encoding="utf-8")
+    case = scenarios / "test_selected.py"
+    case.write_text("def test_local(): assert False\n", encoding="utf-8")
+    result = desktop_run(case)
+    assert not result["ok"]
+    assert result["tests"] == [{"name": "test_local", "status": "failed"}]
+    assert (Path(result["resultsPath"]) / "pytest.log").is_file()
 
 
 def test_official_allure_produces_a_single_html_file(tmp_path):

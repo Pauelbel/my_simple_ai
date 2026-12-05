@@ -1,0 +1,18 @@
+html.plugin-frame {
+  display: block;
+}
+.plugin-frame body {
+  overflow: auto;
+  height: 100%;
+}
+.plugin-frame .settings-content .settings-content {
+  padding: 0;
+}
+.plugin-frame body > [role="alert"] {
+  margin: 8px 16px;
+  color: var(--danger);
+}
+.plugin-frame :where(select, textarea):focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}

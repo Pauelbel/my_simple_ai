@@ -82,8 +82,8 @@
           {#each entries as fact (fact.id)}
             <div class="fact">
               <span>{fact.text}</span>
-              <button type="button" class="button" disabled={locked} onclick={() => edit(fact)}>Изменить</button>
-              <button type="button" class="button" disabled={locked} onclick={() => confirmRemove(fact)}>Удалить</button>
+              <button type="button" class="button" title="Открыть текст и категорию этого факта для правки." disabled={locked} onclick={() => edit(fact)}>Изменить</button>
+              <button type="button" class="button" title="Открыть подтверждение удаления этого факта из памяти." disabled={locked} onclick={() => confirmRemove(fact)}>Удалить</button>
             </div>
           {:else}<p>Пока нет записей.</p>{/each}
         </section>
@@ -101,8 +101,8 @@
         </label>
         <p id={id + "-text-help"}>От 5 до 240 символов. Например: «Предпочитаю короткие ответы». Не добавляй пароли и контакты.</p>
         <div class="actions">
-          <button class="button primary" disabled={locked || draft.trim().length < 5}>Сохранить факт</button>
-          {#if editing}<button type="button" class="button" disabled={locked} onclick={cancel}>Отмена</button>{/if}
+          <button class="button primary" title="Сохранить текст в выбранной категории на этом устройстве." disabled={locked || draft.trim().length < 5}>Сохранить факт</button>
+          {#if editing}<button type="button" class="button" title="Закрыть правку и сохранить прежнюю версию факта." disabled={locked} onclick={cancel}>Отмена</button>{/if}
         </div>
       </form>
     {/if}

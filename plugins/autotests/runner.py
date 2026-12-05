@@ -12,7 +12,7 @@ from report_export import export, run_details
 HERE = Path(__file__).resolve().parent
 
 
-def run(project, selected, channel="msedge", timeout=180, failure_media=True):
+def run(project, selected, channel="msedge", timeout=180, failure_media=True, selected_only=False):
     """Run named files only and keep results for each invocation separate."""
     from qa_suite import ScenarioLibrary, atomic_text
     project = Path(project).resolve(strict=True)
@@ -35,9 +35,12 @@ def run(project, selected, channel="msedge", timeout=180, failure_media=True):
         key: value for key, value in os.environ.items()
         if key not in {"PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH", "QA_LOGIN_FLOW", "QA_START_URL"}
     }
-    env.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONPATH=str(HERE),
+    env.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
                QA_RECORDER_DATA_DIR=str(project), PYTHONIOENCODING="utf-8")
-    args = [sys.executable, "-m", "pytest", "-c", str(config), "--rootdir", str(project),
+    bootstrap = "import sys; sys.path.insert(0, sys.argv.pop(1)); import pytest; sys.exit(pytest.console_main())"
+    args = [sys.executable, "-I", "-X", "utf8", "-c", bootstrap, str(HERE),
+            "-c", str(config), "--rootdir", str(project),
+            "--output", str(directory / "playwright-output"),
             "-p", "pytest_base_url.plugin", "-p", "pytest_playwright.pytest_playwright",
             "-p", "allure_pytest.plugin", "-p", "qa_suite", "-p", "auth_run", "-q",
             "--alluredir", str(result_dir)]
@@ -45,6 +48,10 @@ def run(project, selected, channel="msedge", timeout=180, failure_media=True):
         args += ["--browser-channel", channel]
     if failure_media:
         args.append("--qa-failure-artifacts")
+    if selected_only:
+        # A desktop picker authorizes the selected file, not sibling hooks or conftest.py.
+        env.pop("QA_RECORDER_DATA_DIR", None)
+        args += ["--noconftest", "--import-mode=importlib"]
     args += ["--", *(str(path) for path in paths)]
     with (directory / "pytest.log").open("wb") as log:
         try:
@@ -80,6 +87,18 @@ def check_demo():
         return {"ok": False, "tests": [],
                 "message": "Could not run the local fixture. Check Python, Playwright and Microsoft Edge."}
 
+
+def desktop_run(scenario):
+    scenario = Path(scenario)
+    if scenario.parent.name != "scenarios":
+        raise ValueError("Выберите test_*.py в папке scenarios своего проекта.")
+    directory, code = run(scenario.parent.parent, [scenario.name], selected_only=True)
+    details = run_details(directory / "allure-results")
+    tests = [{"name": t["name"][:200], "status": t["status"]} for t in details["tests"][:100]]
+    return {"ok": code == 0, "tests": tests,
+            "message": f"Тестов в отчёте: {len(details['tests'])}. Подробности сохранены в pytest.log и allure-results.",
+            "resultsPath": str(directory)}
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -89,6 +108,8 @@ def main():
     execute.add_argument("--channel", choices=("msedge", "chrome", "bundled"), default="msedge")
     execute.add_argument("--no-failure-media", action="store_true")
     commands.add_parser("check-demo", help="Run the bundled fixture in a temporary project")
+    selected = commands.add_parser("run-selected", help="Run only the explicitly selected project scenario")
+    selected.add_argument("scenario", type=Path)
     details = commands.add_parser("details")
     details.add_argument("run", type=Path)
     report = commands.add_parser("report")
@@ -106,6 +127,10 @@ def main():
             return exit_code
         if args.command == "check-demo":
             result = check_demo()
+            print(json.dumps(result, ensure_ascii=True))
+            return 0 if result["ok"] else 1
+        if args.command == "run-selected":
+            result = desktop_run(args.scenario)
             print(json.dumps(result, ensure_ascii=True))
             return 0 if result["ok"] else 1
         if args.command == "record-demo":

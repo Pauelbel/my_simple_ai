@@ -47,14 +47,14 @@
 <section class="settings-card models-settings" aria-labelledby="model-connection-title">
   <h2 id="model-connection-title">Локальная модель</h2>
   <div class="presets" aria-label="Готовые примеры" aria-describedby="model-presets-help">
-    <button type="button" class="button" disabled={!!phase} onclick={() => setServer(modelPresets.strata)}>Пример Strata</button>
-    <button type="button" class="button" disabled={!!phase} onclick={() => setServer(modelPresets.ollama)}>Пример Ollama</button>
+    <button type="button" class="button" aria-describedby="model-presets-help" disabled={!!phase} onclick={() => setServer(modelPresets.strata)}>Пример Strata</button>
+    <button type="button" class="button" aria-describedby="model-presets-help" disabled={!!phase} onclick={() => setServer(modelPresets.ollama)}>Пример Ollama</button>
   </div>
   <p id="model-presets-help">Кнопки подставляют адрес по умолчанию. Проверь, что сервер запущен.</p>
   <label>
     Адрес сервера
     <input type="url" aria-describedby="model-address-help" placeholder="http://127.0.0.1:11434"
-      value={profile.server} disabled={!!phase} onchange={(event) => setServer(event.currentTarget.value)} />
+      value={profile.server} disabled={!!phase} oninput={(event) => setServer(event.currentTarget.value)} />
   </label>
   <p id="model-address-help">
     Можно с <code>/v1</code> или без него: мы добавим его сами.

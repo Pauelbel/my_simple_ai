@@ -17,6 +17,31 @@ $notes = Join-Path $work.FullName 'notes'
 $title = 'Upgrade verification'
 $content = 'This note survived the Windows installer upgrade.'
 
+function Get-WebViewVersion {
+    $runtimeId = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+    foreach ($clients in 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients', 'HKCU:\Software\Microsoft\EdgeUpdate\Clients') {
+        $version = Get-ItemPropertyValue -LiteralPath "$clients\$runtimeId" -Name pv -ErrorAction SilentlyContinue
+        if ($version -and [version]$version -gt [version]'0.0.0.0') { return $version }
+    }
+}
+
+function Initialize-WebView {
+    $version = Get-WebViewVersion
+    if (-not $version) {
+        $bootstrap = Join-Path $work.FullName 'MicrosoftEdgeWebview2Setup.exe'
+        Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $bootstrap -MaximumRetryCount 3
+        $signature = Get-AuthenticodeSignature -LiteralPath $bootstrap
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Microsoft Corporation') {
+            throw 'Microsoft WebView2 bootstrapper publisher could not be verified.'
+        }
+        $setup = Start-Process -FilePath $bootstrap -ArgumentList '/silent /install' -WindowStyle Hidden -PassThru
+        if (-not $setup.WaitForExit(300000)) { $setup.Kill($true); throw 'WebView2 prerequisite installation timed out.' }
+        $version = Get-WebViewVersion
+        if (-not $version) { throw "WebView2 prerequisite missing after bootstrapper exit $($setup.ExitCode)." }
+    }
+    Write-Host "Evergreen WebView2 Runtime $version"
+}
+
 function Install-Version([string]$Setup, [string]$Expected) {
     # NSIS requires /D to be the last argument, with no quotes around the path.
     $process = Start-Process -FilePath $Setup -ArgumentList "/S /D=$destination" -PassThru -WindowStyle Hidden
@@ -30,7 +55,41 @@ function Install-Version([string]$Setup, [string]$Expected) {
     return $apps[0].FullName
 }
 
-function Assert-NoteOpens([string]$Exe) {
+function Assert-Running($App) {
+    $App.Refresh()
+    if ($App.HasExited) { throw ('Installed application exited with code 0x{0:X8}.' -f $App.ExitCode) }
+}
+
+function Assert-AccessibleNote($App) {
+    Add-Type -AssemblyName UIAutomationClient
+    $element = [System.Windows.Automation.AutomationElement]
+    $scope = [System.Windows.Automation.TreeScope]
+    $pidMatch = [System.Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty, $App.Id)
+    $titleMatch = [System.Windows.Automation.PropertyCondition]::new($element::NameProperty, $title)
+    $bodyMatch = [System.Windows.Automation.PropertyCondition]::new($element::NameProperty, $content)
+    $textMatch = [System.Windows.Automation.PropertyCondition]::new($element::IsTextPatternAvailableProperty, $true)
+    $deadline = [DateTime]::UtcNow.AddSeconds(50)
+    $sawTitle = $false
+    do {
+        Assert-Running $App
+        $windows = $element::RootElement.FindAll($scope::Children, $pidMatch)
+        foreach ($window in $windows) {
+            try {
+                if (-not $window.FindFirst($scope::Descendants, $titleMatch)) { continue }
+                $sawTitle = $true
+                if ($window.FindFirst($scope::Descendants, $bodyMatch)) { return }
+                foreach ($doc in $window.FindAll($scope::Descendants, $textMatch)) {
+                    $text = $doc.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+                    if ($text.DocumentRange.GetText(16384).Contains($content)) { return }
+                }
+            } catch [System.Windows.Automation.ElementNotAvailableException] { }
+        }
+        Start-Sleep -Milliseconds 300
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "UI Automation could not read the open note. Application alive, windows=$($windows.Count), saw title=$sawTitle."
+}
+
+function Assert-NoteOpens([string]$Exe, [string]$Expected) {
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $listener.Start()
     $port = $listener.LocalEndpoint.Port
@@ -38,20 +97,29 @@ function Assert-NoteOpens([string]$Exe) {
     $start = [Diagnostics.ProcessStartInfo]::new($Exe)
     $start.UseShellExecute = $false
     $start.WindowStyle = 'Hidden'
-    $start.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$port"
+    $start.WorkingDirectory = Split-Path -LiteralPath $Exe
+    $start.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = "--force-renderer-accessibility --remote-debugging-address=127.0.0.1 --remote-debugging-port=$port"
     $start.Environment['WEBVIEW2_USER_DATA_FOLDER'] = Join-Path $work.FullName 'webview-profile'
     $app = [Diagnostics.Process]::Start($start)
     try {
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        $cdp = $false
+        do {
+            Assert-Running $app
+            try { $cdp = [bool](Invoke-RestMethod "http://127.0.0.1:$port/json/version" -TimeoutSec 1).webSocketDebuggerUrl }
+            catch { }
+            if (-not $cdp) { Start-Sleep -Milliseconds 200 }
+        } until ($cdp -or [DateTime]::UtcNow -gt $deadline)
+        if (-not $cdp) {
+            Assert-AccessibleNote $app
+            Write-Host "Installed $Expected displayed the note title and Markdown body through UI Automation."
+            return
+        }
         @'
 const { chromium } = require('playwright-core')
-const [port, title, content] = process.argv.slice(2)
+const [port, title, content, version] = process.argv.slice(2)
 ;(async () => {
   const endpoint = 'http://127.0.0.1:' + port
-  const deadline = Date.now() + 45000
-  while (Date.now() < deadline) {
-    try { if ((await fetch(endpoint + '/json/version', {signal: AbortSignal.timeout(1000)})).ok) break } catch {}
-    await new Promise(resolve => setTimeout(resolve, 300))
-  }
   const browser = await chromium.connectOverCDP(endpoint, {timeout: 5000})
   try {
     const context = browser.contexts()[0]
@@ -61,9 +129,20 @@ const [port, title, content] = process.argv.slice(2)
     await page.locator('button.note-card').getByText(title, {exact: true}).click()
     await page.getByRole('heading', {name: title, exact: true, level: 2}).waitFor()
     await page.locator('[contenteditable="true"]').filter({hasText: content}).first().waitFor()
+    if (version === '1.1.0') {
+      const nav = page.getByRole('navigation', {name: 'Разделы настроек'})
+      await page.getByRole('button', {name: 'Настройки', exact: true}).click()
+      await nav.getByRole('button', {name: 'Плагины', exact: true}).click()
+      for (const name of ['Модели', 'Чат и навыки', 'Память', 'Автотесты']) {
+        const row = page.locator('.plugin-row').filter({has: page.getByText(name, {exact:true})})
+        await row.getByRole('button', {name:'Подключить', exact:true}).click({timeout:45000})
+        await nav.getByRole('button', {name, exact:true}).waitFor({timeout:45000})
+      }
+      console.log('The upgraded Windows installation connected all four catalog packages.')
+    }
   } finally { await browser.close() }
 })().catch(error => { console.error(error); process.exitCode = 1 })
-'@ | node - $port $title $content
+'@ | node - $port $title $content $Expected
         if ($LASTEXITCODE -ne 0) { throw "The installed application did not open the saved note: $Exe" }
     } finally {
         if (-not $app.HasExited) {
@@ -74,6 +153,7 @@ const [port, title, content] = process.argv.slice(2)
 }
 
 $previous = Join-Path $work.FullName '1.0.0-setup.exe'
+Initialize-WebView
 $asset = 'https://github.com/Pauelbel/my_simple_ai/releases/download/v1.0.0/My-Simple-AI_windows-x86_64-setup.exe'
 Invoke-WebRequest -Uri $asset -OutFile $previous -MaximumRetryCount 3
 # Digest from the GitHub Releases API for the existing v1.0.0 asset.
@@ -86,10 +166,10 @@ $note = Join-Path $notes 'upgrade.md'
 $settings = Join-Path $prefs 'notes-root.json'
 [IO.File]::WriteAllText($note, "# $title`n`n$content`n")
 [IO.File]::WriteAllText($settings, (ConvertTo-Json -InputObject $notes -Compress))
-Assert-NoteOpens $oldExe
+Assert-NoteOpens $oldExe '1.0.0'
 $before = (Get-FileHash -LiteralPath $note).Hash
 $newExe = Install-Version $candidate '1.1.0'
 if ($newExe -ne $oldExe -or (Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json) -ne $notes -or
     (Get-FileHash -LiteralPath $note).Hash -ne $before) { throw 'Upgrade changed the install path, note directory or saved Markdown.' }
-Assert-NoteOpens $newExe
+Assert-NoteOpens $newExe '1.1.0'
 Write-Host 'Both installed releases opened the same note. Version 1.1.0 preserved its Markdown and storage setting.'

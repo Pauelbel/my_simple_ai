@@ -136,12 +136,16 @@ test('pins belong to their own folders or notes and only pinned rows show a push
   assert.equal(await page.locator('.pin-indicator').count(), 0)
 })
 
-test('a selected module adds its settings tab only after approval and remembers preferences after reconnecting', async t => {
+test('a plugin registers its own sidebar button and settings tab and remembers preferences after reconnecting', async t => {
   const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
   t.after(() => page.close())
   await page.goto(origin)
   await page.getByRole('button', { name: 'Настройки', exact: true }).click()
-  const plugins = page.getByRole('navigation', { name: 'Разделы настроек' }).getByRole('button', { name: 'Плагины', exact: true })
+  const rail = page.getByRole('navigation', { name: 'Разделы приложения' })
+  const tabs = page.getByRole('navigation', { name: 'Разделы настроек' })
+  const shortcut = rail.getByRole('button', { name: 'Тестовый модуль', exact: true })
+  const pluginTab = tabs.getByRole('button', { name: 'Тестовый модуль', exact: true })
+  const plugins = tabs.getByRole('button', { name: 'Плагины', exact: true })
   await plugins.click()
   await page.getByText('Подключение из файла', { exact: true }).click()
   const file = {
@@ -156,7 +160,13 @@ test('a selected module adds its settings tab only after approval and remembers 
     await page.getByRole('button', { name: 'Подключить модуль' }).waitFor()
     assert.equal(await page.getByRole('button', { name: 'Тестовый модуль', exact: true }).count(), 0)
     await page.getByRole('button', { name: 'Подключить модуль' }).click()
-    await page.getByRole('button', { name: 'Тестовый модуль', exact: true }).click()
+    await pluginTab.waitFor()
+    assert.equal(await shortcut.count(), 1)
+    await shortcut.focus()
+    await shortcut.press('Enter')
+    await page.getByRole('heading', { name: 'Тестовый модуль', level: 1 }).waitFor()
+    assert.equal(await shortcut.getAttribute('aria-current'), 'page')
+    assert.equal(await tabs.count(), 0)
   }
   await install()
   const option = page.getByRole('checkbox', { name: 'Показывать подсказку' })
@@ -164,7 +174,7 @@ test('a selected module adds its settings tab only after approval and remembers 
   await option.uncheck()
   await page.reload()
   await page.getByRole('button', { name: 'Настройки', exact: true }).click()
-  await page.getByRole('button', { name: 'Тестовый модуль', exact: true }).click()
+  await pluginTab.click()
   assert.equal(await option.isChecked(), false)
   await plugins.click()
   await page.getByRole('button', { name: 'Отключить', exact: true }).click()

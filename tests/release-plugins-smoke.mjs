@@ -101,7 +101,8 @@ const invoke = (command, args) => page.evaluate(([command, args]) => Promise.rac
 const tab = name => page.getByRole('navigation', { name: 'Разделы настроек' }).getByRole('button', { name, exact: true })
 const button = (where, name) => where.getByRole('button', { name, exact: true })
 const settings = () => button(page, 'Настройки').click()
-const manager = () => tab('Плагины').click()
+const rail = name => page.getByRole('navigation', { name: 'Разделы приложения' }).getByRole('button', { name, exact: true })
+const manager = async () => { await settings(); await tab('Плагины').click() }
 const row = id => page.locator('.plugin-row').filter({ has: page.getByText(listings[id][0], { exact: true }) })
 const frame = id => page.frameLocator('iframe[title="' + listings[id][0] + '"]')
 async function install(id) {
@@ -114,10 +115,14 @@ async function install(id) {
     await button(details, 'Проверить и подключить').click()
   }
   await tab(listings[id][0]).waitFor()
+  await rail(listings[id][0]).waitFor()
   console.log('Installed', id, live ? 'from GitHub' : 'from package.json')
 }
 async function open(id) {
-  await tab(listings[id][0]).click()
+  const shortcut = rail(listings[id][0])
+  await shortcut.click()
+  await page.getByRole('heading', { name: listings[id][0], level: 1, exact: true }).waitFor()
+  assert.equal(await shortcut.getAttribute('aria-current'), 'page')
   const f = frame(id)
   await f.locator('html.plugin-frame').waitFor()
   return f
@@ -209,7 +214,7 @@ async function run() {
   await qa.getByText(/: пройден$/).waitFor()
   if (process.argv.includes('--project-picker')) await checkProjectPicker(qa)
   for (const light of [false, true]) {
-    if (light) { await tab('Общие').click(); await page.getByRole('switch', { name: 'Тёмная тема' }).click() }
+    if (light) { await settings(); await tab('Общие').click(); await page.getByRole('switch', { name: 'Тёмная тема' }).click() }
     for (const id of Object.keys(listings)) {
       const current = await open(id)
       const info = await current.locator('html').evaluate(el => {
@@ -236,6 +241,7 @@ async function run() {
     await manager()
     await button(row(id), 'Отключить').click()
     await tab(listings[id][0]).waitFor({ state: 'detached' })
+    assert.equal(await rail(listings[id][0]).count(), 0)
     if (id === 'models') {
       await assert.rejects(invoke('release_model_request', { action: 'list', server: endpoint }), /подключ|отключ|установ/i)
       await open('chat')
@@ -258,6 +264,7 @@ async function run() {
     await button(row(id), 'Удалить полностью').click()
     await button(page.getByRole('dialog'), 'Удалить').click()
     await tab(listings[id][0]).waitFor({ state: 'detached' })
+    assert.equal(await rail(listings[id][0]).count(), 0)
   }
   assert.deepEqual(await invoke('release_current'), [])
   await page.getByRole('navigation', { name: 'Разделы приложения' }).getByRole('button', { name: 'Заметки', exact: true }).click()

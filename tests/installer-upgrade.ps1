@@ -1,8 +1,8 @@
-# Run from apps after staging the signed 1.1.0 installer on a fresh GitHub-hosted runner.
+# Run from apps after staging the signed installer on a fresh GitHub-hosted runner.
 param([Parameter(Mandatory)][string]$Installer)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:RUNNER_OS -ne 'Windows' -or $env:RELEASE_TAG -ne 'v1.1.0') {
+    $env:RUNNER_OS -ne 'Windows' -or $env:RELEASE_TAG -notin 'v1.1.0', 'v1.1.1') {
     throw 'This installation test requires the disposable GitHub-hosted Windows release runner.'
 }
 $candidate = (Resolve-Path -LiteralPath $Installer).Path
@@ -112,12 +112,29 @@ function Assert-NoteOpens([string]$Exe, [string]$Expected) {
         } until ($cdp -or [DateTime]::UtcNow -gt $deadline)
         if (-not $cdp) {
             Assert-AccessibleNote $app
+            if ($Expected -eq '1.1.1') {
+                $root = [System.Windows.Automation.AutomationElement]::RootElement
+                $scope = [System.Windows.Automation.TreeScope]
+                $pidMatch = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $app.Id)
+                $type = [System.Windows.Automation.AutomationElement]::ControlTypeProperty
+                $buttons = [System.Windows.Automation.PropertyCondition]::new($type, [System.Windows.Automation.ControlType]::Button)
+                $deadline = [DateTime]::UtcNow.AddSeconds(15)
+                do {
+                    $names = @(foreach ($window in $root.FindAll($scope::Children, $pidMatch)) {
+                        $window.FindAll($scope::Descendants, $buttons) | ForEach-Object { $_.Current.Name }
+                    })
+                    $missing = @('Модели', 'Чат и навыки', 'Память', 'Автотесты' | Where-Object { $_ -notin $names })
+                    if ($missing.Count -eq 0) { break }
+                    Start-Sleep -Milliseconds 250
+                } while ([DateTime]::UtcNow -lt $deadline)
+                if ($missing.Count) { throw "Missing plugin buttons in the upgraded notebook: $missing" }
+            }
             Write-Host "Installed $Expected displayed the note title and Markdown body through UI Automation."
             return
         }
         @'
 const { chromium } = require('playwright-core')
-const [port, title, content, version] = process.argv.slice(2)
+const [port, title, content, version, target] = process.argv.slice(2)
 ;(async () => {
   const endpoint = 'http://127.0.0.1:' + port
   const browser = await chromium.connectOverCDP(endpoint, {timeout: 5000})
@@ -129,20 +146,25 @@ const [port, title, content, version] = process.argv.slice(2)
     await page.locator('button.note-card').getByText(title, {exact: true}).click()
     await page.getByRole('heading', {name: title, exact: true, level: 2}).waitFor()
     await page.locator('[contenteditable="true"]').filter({hasText: content}).first().waitFor()
-    if (version === '1.1.0') {
+    if (version === '1.1.0' || version === '1.1.1') {
       const nav = page.getByRole('navigation', {name: 'Разделы настроек'})
+      const rail = page.getByRole('navigation', {name: 'Разделы приложения'})
       await page.getByRole('button', {name: 'Настройки', exact: true}).click()
       await nav.getByRole('button', {name: 'Плагины', exact: true}).click()
       for (const name of ['Модели', 'Чат и навыки', 'Память', 'Автотесты']) {
         const row = page.locator('.plugin-row').filter({has: page.getByText(name, {exact:true})})
-        await row.getByRole('button', {name:'Подключить', exact:true}).click({timeout:45000})
+        if (version === '1.1.1') {
+          await rail.getByRole('button', {name, exact:true}).waitFor({timeout:45000})
+        } else if (target === '1.1.0') {
+          await row.getByRole('button', {name:'Подключить', exact:true}).click({timeout:45000})
+        }
         await nav.getByRole('button', {name, exact:true}).waitFor({timeout:45000})
       }
-      console.log('The upgraded Windows installation connected all four catalog packages.')
+      console.log('All four installed catalog packages are visible.')
     }
   } finally { await browser.close() }
 })().catch(error => { console.error(error); process.exitCode = 1 })
-'@ | node - $port $title $content $Expected
+'@ | node - $port $title $content $Expected $newVersion
         if ($LASTEXITCODE -ne 0) { throw "The installed application did not open the saved note: $Exe" }
     } finally {
         if (-not $app.HasExited) {
@@ -152,24 +174,39 @@ const [port, title, content, version] = process.argv.slice(2)
     }
 }
 
-$previous = Join-Path $work.FullName '1.0.0-setup.exe'
-Initialize-WebView
-$asset = 'https://github.com/Pauelbel/my_simple_ai/releases/download/v1.0.0/My-Simple-AI_windows-x86_64-setup.exe'
-Invoke-WebRequest -Uri $asset -OutFile $previous -MaximumRetryCount 3
-# Digest from the GitHub Releases API for the existing v1.0.0 asset.
-if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne 'b2f44e8e95d36c9e0cb97f0cbaf8e8ab421865670e13a34f3a79868b2a9cd46b') {
-    throw 'The downloaded 1.0.0 installer differs from the published baseline.'
+$newVersion = $env:RELEASE_TAG.Substring(1)
+$oldVersion = if ($newVersion -eq '1.1.1') { '1.1.0' } else { '1.0.0' }
+$baselineHashes = @{
+    '1.1.0' = 'a3d8196d9a869ab6ca675d8fdad57164ce43df23c2f4bc81f14c896659764a5a'
+    '1.0.0' = 'b2f44e8e95d36c9e0cb97f0cbaf8e8ab421865670e13a34f3a79868b2a9cd46b'
 }
-$oldExe = Install-Version $previous '1.0.0'
+$previous = Join-Path $work.FullName "$oldVersion-setup.exe"
+Initialize-WebView
+$asset = "https://github.com/Pauelbel/my_simple_ai/releases/download/v$oldVersion/My-Simple-AI_windows-x86_64-setup.exe"
+Invoke-WebRequest -Uri $asset -OutFile $previous -MaximumRetryCount 3
+if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $baselineHashes[$oldVersion]) {
+    throw "The downloaded $oldVersion installer differs from the published baseline."
+}
+$oldExe = Install-Version $previous $oldVersion
 New-Item -ItemType Directory -Path $prefs, $notes | Out-Null
 $note = Join-Path $notes 'upgrade.md'
 $settings = Join-Path $prefs 'notes-root.json'
 [IO.File]::WriteAllText($note, "# $title`n`n$content`n")
 [IO.File]::WriteAllText($settings, (ConvertTo-Json -InputObject $notes -Compress))
-Assert-NoteOpens $oldExe '1.0.0'
+if ($oldVersion -eq '1.1.0') {
+    # Model an existing 1.1.0 installation using the exact, signed v3 receipt format.
+    $receiptDir = New-Item -ItemType Directory -Path (Join-Path $local 'plugins/packages-v3') -Force
+    $catalog = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path '../plugins/catalog-v3.signed.json')))
+    foreach ($id in 'models', 'chat', 'memory', 'autotests') {
+        $package = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path "../plugins/$id/package.json")))
+        $receipt = @{ enabled = $true; catalog = $catalog; package = $package } | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText((Join-Path $receiptDir.FullName "$id.json"), $receipt)
+    }
+}
+Assert-NoteOpens $oldExe $oldVersion
 $before = (Get-FileHash -LiteralPath $note).Hash
-$newExe = Install-Version $candidate '1.1.0'
+$newExe = Install-Version $candidate $newVersion
 if ($newExe -ne $oldExe -or (Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json) -ne $notes -or
     (Get-FileHash -LiteralPath $note).Hash -ne $before) { throw 'Upgrade changed the install path, note directory or saved Markdown.' }
-Assert-NoteOpens $newExe '1.1.0'
-Write-Host 'Both installed releases opened the same note. Version 1.1.0 preserved its Markdown and storage setting.'
+Assert-NoteOpens $newExe $newVersion
+Write-Host "Both installed releases opened the same note. Version $newVersion preserved its Markdown and storage setting."

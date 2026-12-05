@@ -20,8 +20,7 @@
     moveFolder, relocatePath, renameFolder, renameNote, trashFolder, updatesEnabled, type NoteSummary,
   } from './lib/bridge'
 
-  type Section = 'notes' | 'settings'
-  const sectionTitles: Record<Section, string> = { notes: 'Заметки', settings: 'Настройки' }
+  type Section = 'notes' | 'settings' | `plugin:${string}`
   type FolderDrop = { target: string; position: 'before' | 'inside' | 'after' }
 
   let section: Section = $state('notes')
@@ -181,8 +180,14 @@
   let moduleError = $state('')
   let settingsTabs = $derived(buildSettingsTabs(allModules))
   let settingsTab = $state('general')
-  let selectedModule = $derived(allModules.find(entry => entry.installed && entry.manifest.id === settingsTab))
+  let enabledModules = $derived(allModules.filter(entry => entry.installed)
+    .sort((a, b) => a.manifest.label.localeCompare(b.manifest.label, 'ru') || a.manifest.id.localeCompare(b.manifest.id)))
+  let selectedId = $derived.by(() => section === 'settings' ? settingsTab : section.slice('plugin:'.length))
+  let selectedModule = $derived(enabledModules.find(entry => entry.manifest.id === selectedId))
   let selectedPackage = $derived(release.releaseId(selectedModule?.manifest.id))
+  $effect(() => {
+    if (section.startsWith('plugin:') && !selectedModule) section = 'notes'
+  })
 
   function storeModules(next: InstalledModule[]) {
     try { localStorage.setItem(moduleRegistryKey, JSON.stringify(next)) }
@@ -973,6 +978,12 @@
       <button class:active={section === 'notes'} class="rail-button" title="Заметки" aria-label="Заметки"
         aria-current={section === 'notes' ? 'page' : undefined}
         onclick={() => changeSection('notes')}><Icon name="note" size={17} /></button>
+      {#each enabledModules as { manifest } (manifest.id)}
+        {@const route = `plugin:${manifest.id}` as const}
+        <button class="rail-button plugin-shortcut" class:active={section === route}
+          title={manifest.label} aria-label={manifest.label} aria-current={section === route ? 'page' : undefined}
+          onclick={() => changeSection(route)}><span aria-hidden="true">{Array.from(manifest.label.trim())[0]}</span></button>
+      {/each}
       <button class:active={section === 'settings'} class="rail-button" title="Настройки" aria-label="Настройки"
         aria-current={section === 'settings' ? 'page' : undefined}
         onclick={() => changeSection('settings')}><Icon name="settings" size={18} /></button>
@@ -982,7 +993,7 @@
   <main class="workspace">
     <header class="topbar">
       <div class="title-block">
-        <h1>{sectionTitles[section]}</h1>
+        <h1>{section === 'notes' ? 'Заметки' : section === 'settings' ? 'Настройки' : selectedModule?.manifest.label}</h1>
         {#if section === 'settings' && canUpdate && settingsTab === 'general'}<p aria-live="polite">{updateMessage}</p>{/if}
       </div>
       <div class="top-actions">
@@ -1022,9 +1033,9 @@
       </div>
     </header>
 
-    {#if section === 'settings'}
+    {#if section !== 'notes'}
       <div class="settings-panel">
-        {#if settingsTabs.length > 1}
+        {#if section === 'settings'}
           <nav class="settings-nav" aria-label="Разделы настроек">
             {#each settingsTabs as tab (tab.id)}
               <button class="button" class:primary={settingsTab === tab.id} aria-pressed={settingsTab === tab.id}
@@ -1232,3 +1243,8 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .rail { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+  .plugin-shortcut { font-size: 15px; font-weight: 600; }
+</style>

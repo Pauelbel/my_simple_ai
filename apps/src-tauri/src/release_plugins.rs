@@ -7,14 +7,14 @@ use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, Weak},
 };
 use tauri::{
     http::{Method, Request, Response},
     AppHandle, Manager, State,
 };
 
-const IDS: [&str; 4] = ["models", "chat", "memory", "autotests"];
+const MAX_CATALOG_ENTRIES: usize = 64;
 pub(crate) const QA_FILES: [&str; 6] = [
     "runner.py",
     "qa_suite.py",
@@ -39,14 +39,25 @@ const INACTIVE: &str = "Сначала подключите плагин в на
 const CHANGED: &str = "Плагин изменился во время установки. Обновите список и повторите.";
 type Result<T> = std::result::Result<T, String>;
 
-// Each generation serializes the final commit with enable/remove and invalidates downloads
-// which started before another user action on that plugin.
+// Concurrent downloads share a token. A successful mutation invalidates it for that ID only.
 #[derive(Default)]
-pub struct ReleasePlugins(Mutex<[u64; IDS.len()]>);
+pub struct ReleasePlugins(Mutex<BTreeMap<String, Weak<()>>>);
 
 impl ReleasePlugins {
-    fn generations(&self) -> Result<MutexGuard<'_, [u64; IDS.len()]>> {
+    fn pending(&self) -> Result<MutexGuard<'_, BTreeMap<String, Weak<()>>>> {
         self.0.lock().map_err(|_| STORAGE.into())
+    }
+
+    fn begin(&self, id: &str) -> Result<Arc<()>> {
+        validate_id(id)?;
+        let mut pending = self.pending()?;
+        pending.retain(|_, token| token.strong_count() > 0);
+        if let Some(token) = pending.get(id).and_then(Weak::upgrade) {
+            return Ok(token);
+        }
+        let token = Arc::new(());
+        pending.insert(id.to_owned(), Arc::downgrade(&token));
+        Ok(token)
     }
 }
 
@@ -120,10 +131,20 @@ struct Checked {
     package: Package,
 }
 
-fn index(id: &str) -> Result<usize> {
-    IDS.iter()
-        .position(|v| *v == id)
-        .ok_or_else(|| BAD_PACKAGE.into())
+fn validate_id(id: &str) -> Result<()> {
+    if id.len() > 40
+        || !id.starts_with(|c: char| c.is_ascii_lowercase())
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        || matches!(id, "con" | "aux" | "nul" | "prn")
+        || (id.len() == 4
+            && (id.starts_with("com") || id.starts_with("lpt"))
+            && id.as_bytes()[3].is_ascii_digit())
+    {
+        return Err(BAD_PACKAGE.into());
+    }
+    Ok(())
 }
 
 fn directory(app: &AppHandle) -> Result<PathBuf> {
@@ -134,7 +155,7 @@ fn directory(app: &AppHandle) -> Result<PathBuf> {
 }
 
 fn receipt_file(dir: &Path, id: &str) -> Result<PathBuf> {
-    index(id)?;
+    validate_id(id)?;
     Ok(dir.join(format!("{id}.json")))
 }
 
@@ -158,12 +179,12 @@ fn entries(key: &[u8], envelope: &[u8]) -> Result<Vec<Offer>> {
         .verify(&[CONTEXT, payload.as_slice()].concat(), &signature)
         .map_err(|_| BAD_CATALOG)?;
     let catalog: Catalog = serde_json::from_slice(&payload).map_err(|_| BAD_CATALOG)?;
-    if catalog.schema_version != 3 || catalog.plugins.len() > IDS.len() {
+    if catalog.schema_version != 3 || catalog.plugins.len() > MAX_CATALOG_ENTRIES {
         return Err(BAD_CATALOG.into());
     }
     let mut ids = HashSet::new();
     for offer in &catalog.plugins {
-        if !IDS.contains(&offer.id.as_str())
+        if validate_id(&offer.id).is_err()
             || !ids.insert(&offer.id)
             || parse_version(&offer.version).is_none()
             || !label_ok(&offer.label, 48)
@@ -298,17 +319,36 @@ pub async fn release_offers() -> Result<Vec<Offer>> {
 
 #[tauri::command]
 pub fn release_current(app: AppHandle) -> Result<Vec<Installed>> {
-    let dir = directory(&app)?;
-    let key = trusted_key()?;
+    installed_in(&directory(&app)?, &trusted_key()?)
+}
+
+fn installed_in(dir: &Path, key: &[u8]) -> Result<Vec<Installed>> {
+    let files = match fs::read_dir(dir) {
+        Ok(files) => files,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(STORAGE.into()),
+    };
     let mut installed = Vec::new();
-    for id in IDS {
-        match load(&receipt_file(&dir, id)?, id, &key) {
+    for file in files {
+        let file = file.map_err(|_| STORAGE)?;
+        let path = file.path();
+        let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if path.extension().is_none_or(|ext| ext != "json")
+            || validate_id(id).is_err()
+            || !file.file_type().map_err(|_| STORAGE)?.is_file()
+        {
+            continue;
+        }
+        match load(&path, id, key) {
             Ok(Some(checked)) => installed.push(checked.info),
             Ok(None) => (),
             // Keep the remaining verified tabs accessible. A fresh install repairs a damaged receipt.
             Err(error) => eprintln!("Cannot load plugin {id}: {error}"),
         }
     }
+    installed.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(installed)
 }
 
@@ -319,9 +359,8 @@ pub async fn release_install(
     id: String,
     version: String,
 ) -> Result<Installed> {
-    let slot = index(&id)?;
+    let start = host.begin(&id)?;
     parse_version(&version).ok_or(BAD_PACKAGE)?;
-    let start = host.generations()?[slot];
     let key = trusted_key()?;
     let envelope = catalog_source().await?;
     if !entries(&key, &envelope)?
@@ -344,14 +383,13 @@ pub async fn release_install_file(
     if source.len() > MAX_PACKAGE {
         return Err(BAD_PACKAGE.into());
     }
-    // This value selects an allowlisted slot. No contents become usable until commit verifies the signature and exact bytes.
+    // Nothing from this file becomes usable until commit verifies the signed catalog and exact bytes.
     #[derive(Deserialize)]
     struct Identity {
         id: String,
     }
     let identity: Identity = serde_json::from_str(&source).map_err(|_| BAD_PACKAGE)?;
-    let slot = index(&identity.id)?;
-    let start = host.generations()?[slot];
+    let start = host.begin(&identity.id)?;
     let envelope = catalog_source().await?;
     finish_install(
         &app,
@@ -368,14 +406,16 @@ fn finish_install(
     app: &AppHandle,
     host: &ReleasePlugins,
     id: &str,
-    start: u64,
+    start: Arc<()>,
     key: &[u8],
     envelope: &[u8],
     bytes: &[u8],
 ) -> Result<Installed> {
-    let slot = index(id)?;
-    let mut generations = host.generations()?;
-    if start != generations[slot] {
+    let mut pending = host.pending()?;
+    if !pending
+        .get(id)
+        .is_some_and(|token| token.ptr_eq(&Arc::downgrade(&start)))
+    {
         return Err(CHANGED.into());
     }
     let result = commit(
@@ -385,7 +425,7 @@ fn finish_install(
         envelope,
         bytes,
     )?;
-    generations[slot] += 1;
+    pending.remove(id);
     Ok(result)
 }
 
@@ -396,24 +436,22 @@ pub fn release_enable(
     id: String,
     enabled: bool,
 ) -> Result<Installed> {
-    let slot = index(&id)?;
-    let mut generations = host.generations()?;
+    let mut pending = host.pending()?;
     let info = set_enabled(
         &receipt_file(&directory(&app)?, &id)?,
         &id,
         &trusted_key()?,
         enabled,
     )?;
-    generations[slot] += 1;
+    pending.remove(&id);
     Ok(info)
 }
 
 #[tauri::command]
 pub fn release_remove(app: AppHandle, host: State<'_, ReleasePlugins>, id: String) -> Result<()> {
-    let slot = index(&id)?;
-    let mut generations = host.generations()?;
+    let mut pending = host.pending()?;
     remove_receipt(&directory(&app)?, &id)?;
-    generations[slot] += 1;
+    pending.remove(&id);
     Ok(())
 }
 
@@ -427,7 +465,7 @@ fn remove_receipt(dir: &Path, id: &str) -> Result<()> {
 
 fn asset_route(path: &str) -> Option<(&str, &str)> {
     let (id, asset) = path.strip_prefix('/')?.split_once('/')?;
-    (IDS.contains(&id) && matches!(asset, "index.html" | "plugin.js" | "plugin.css"))
+    (validate_id(id).is_ok() && matches!(asset, "index.html" | "plugin.js" | "plugin.css"))
         .then_some((id, asset))
 }
 

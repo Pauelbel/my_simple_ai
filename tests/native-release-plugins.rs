@@ -2,6 +2,8 @@ use super::*;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::json;
 
+const PUBLISHED_IDS: [&str; 4] = ["models", "chat", "memory", "autotests"];
+
 fn test_key() -> Ed25519KeyPair {
     let bytes = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
     Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap()
@@ -37,7 +39,7 @@ fn each_release_verifies_offline_and_a_copy_cannot_activate_another_plugin() {
     let dir = tempfile::tempdir().unwrap();
     let signer = test_key();
     let key = signer.public_key().as_ref();
-    for id in IDS {
+    for id in PUBLISHED_IDS.into_iter().chain(["reading-list"]) {
         let file = dir.path().join(id);
         let (bytes, entry) = fixture(id, "1.0.0");
         let envelope = sign_catalog(&signer, &[entry]);
@@ -60,13 +62,16 @@ fn each_release_verifies_offline_and_a_copy_cannot_activate_another_plugin() {
 }
 
 #[test]
-fn signed_data_still_must_match_known_ids_versions_and_file_names() {
+fn signed_data_still_must_match_safe_ids_versions_and_file_names() {
     let signer = test_key();
     let key = signer.public_key().as_ref();
     let (bytes, entry) = fixture("chat", "1.0.0");
     assert!(entries(key, &sign_catalog(&signer, &[entry.clone(), entry.clone()])).is_err());
     for (field, invalid) in [
         ("id", "../chat"),
+        ("id", "con"),
+        ("id", "com1"),
+        ("id", "Models"),
         ("version", "1.0.0/extra"),
         ("sha256", "abcd"),
     ] {
@@ -74,7 +79,7 @@ fn signed_data_still_must_match_known_ids_versions_and_file_names() {
         bad[field] = json!(invalid);
         assert!(entries(key, &sign_catalog(&signer, &[bad])).is_err());
     }
-    for id in IDS {
+    for id in PUBLISHED_IDS.into_iter().chain(["reading-list"]) {
         let (mut pkg, mut offer) = fixture(id, "1.0.0");
         let mut value: serde_json::Value = serde_json::from_slice(&pkg).unwrap();
         value["files"]["../../outside.py"] = json!("foreign");
@@ -97,11 +102,46 @@ fn only_the_three_explicit_ui_assets_have_routes() {
         "/chat/plugin.js/index.html",
         "/chat/%2e%2e/plugin.js",
         "/CHAT/plugin.css",
-        "/unknown/index.html",
+        "/con/index.html",
         "/models/",
     ] {
         assert_eq!(asset_route(path), None, "{path}");
     }
+    assert_eq!(
+        asset_route("/reading-list/index.html"),
+        Some(("reading-list", "index.html"))
+    );
+}
+
+#[test]
+fn offline_sidebar_discovers_signed_plugins_from_their_own_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let signer = test_key();
+    let key = signer.public_key().as_ref();
+    let mut offers = Vec::new();
+    let mut packages = Vec::new();
+    for id in PUBLISHED_IDS.into_iter().chain(["reading-list"]) {
+        let (bytes, entry) = fixture(id, "1.0.0");
+        offers.push(entry);
+        packages.push((id, bytes));
+    }
+    let envelope = sign_catalog(&signer, &offers);
+    for (id, bytes) in packages {
+        commit(
+            &receipt_file(dir.path(), id).unwrap(),
+            id,
+            key,
+            &envelope,
+            &bytes,
+        )
+        .unwrap();
+    }
+    fs::write(dir.path().join("unverified.json"), b"broken").unwrap();
+    let installed = installed_in(dir.path(), key).unwrap();
+    assert_eq!(installed.len(), 5);
+    assert!(installed
+        .iter()
+        .any(|entry| entry.id == "reading-list" && entry.enabled));
 }
 
 #[test]
@@ -138,7 +178,7 @@ fn native_installer_accepts_every_published_file_and_reopens_it_offline() {
     let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
     let envelope = fs::read(packages.join("catalog-v3.signed.json")).unwrap();
     let key = trusted_key().unwrap();
-    for id in IDS {
+    for id in PUBLISHED_IDS {
         let bytes = fs::read(packages.join(id).join("package.json")).unwrap();
         let file = receipt_file(dir.path(), id).unwrap();
         assert!(commit(&file, id, &key, &envelope, &bytes).unwrap().enabled);

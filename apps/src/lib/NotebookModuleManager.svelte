@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import DeleteDialog from './DeleteDialog.svelte'
+  import { isPluginId } from './release-plugins'
   import { decodeModule, maxModuleSize, pluginUpdates, type CatalogPlugin, type InstalledModule, type ModulePackage } from './module-settings'
 
   let { modules, catalog, catalogStatus, checking, disabled, onInstall, onDisconnect, onDelete, onApply, onRefresh, onReconnect, onPackageFile }: {
@@ -74,7 +75,7 @@
       if (onPackageFile) {
         let header
         try { header = JSON.parse(source) } catch { throw Error('Файл не является корректным JSON.') }
-        if (header?.apiVersion === 1 && ['models', 'chat', 'memory', 'autotests'].includes(header.id)) {
+        if (header?.apiVersion === 1 && isPluginId(header.id)) {
           packageFile = { source, label: header.id }
           return
         }

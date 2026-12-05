@@ -1,10 +1,10 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { CatalogPlugin, InstalledModule } from './module-settings'
 
-const ids = ['models', 'chat', 'memory', 'autotests'] as const
-export type PluginId = typeof ids[number]
+export type PluginId = string
 export function isPluginId(value: unknown): value is PluginId {
-  return ids.some(id => value === id)
+  return typeof value === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(value)
+    && !/^(?:con|prn|aux|nul|(?:com|lpt)[0-9])$/.test(value)
 }
 // A local schema-1 settings module may already have the same plain ID.
 export function releaseId(tab: string | undefined) {

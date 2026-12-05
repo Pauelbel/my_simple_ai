@@ -61,7 +61,7 @@ function Assert-Running($App) {
 }
 
 function Assert-AccessibleNote($App) {
-    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName WindowsBase, UIAutomationTypes, UIAutomationClient
     $element = [System.Windows.Automation.AutomationElement]
     $scope = [System.Windows.Automation.TreeScope]
     $pidMatch = [System.Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty, $App.Id)

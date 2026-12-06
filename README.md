@@ -14,12 +14,12 @@
 
 В My Simple AI откройте **Настройки → Плагины** и нажмите **Подключить** у нужного плагина. Каждый включённый плагин добавляет вкладку со своим значком. «Чат и навыки» и «Автотесты» также добавляют кнопки слева. «Модели» и «Память» открываются в настройках. При отключении плагина его данные сохраняются.
 
-Если у вас уже стояла версия 1.1.1, сначала обновите приложение до 1.2.0. Затем в **Настройки → Плагины** нажмите **Обновить до 1.1.0** у каждого подключённого пакета.
+Если у вас уже стояла версия 1.1.1, сначала обновите приложение до 1.2.0. Затем в **Настройки → Плагины** обновите подключённые пакеты. Текущая версия «Чата и навыков» — 1.2.0, остальных плагинов — 1.1.0.
 
 | Плагин | Что можно сделать | Скачать для установки из файла |
 | --- | --- | --- |
 | [Модели](plugins/models/README.md) | Выбрать модель Ollama или Strata и проверить ответ | [msa-models.json](https://github.com/Pauelbel/my_simple_ai/releases/download/v1.2.0/msa-models.json) |
-| [Чат и навыки](plugins/chat/README.md) | Вести диалоги, сохранять черновики и свои инструкции. Для ответа включите «Модели» | [msa-chat.json](https://github.com/Pauelbel/my_simple_ai/releases/download/v1.2.0/msa-chat.json) |
+| [Чат и навыки](plugins/chat/README.md) | Вести диалоги, прикладывать изображения и управлять активной вкладкой Edge. Для ответа модели включите «Модели» | [msa-chat.json](https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/tags/plugin-chat-v1.2.0/plugins/chat/package.json) |
 | [Память](plugins/memory/README.md) | Добавлять и редактировать факты, разрешать чату использовать их при ответе | [msa-memory.json](https://github.com/Pauelbel/my_simple_ai/releases/download/v1.2.0/msa-memory.json) |
 | [Автотесты](plugins/autotests/README.md) | Записывать действия в Edge, редактировать шаги и код Python, запускать тесты по проектам и просматривать отчёты | [msa-autotests.json](https://github.com/Pauelbel/my_simple_ai/releases/download/v1.2.0/msa-autotests.json) |
 

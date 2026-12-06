@@ -13,13 +13,23 @@ function checkedText(value, label, limit = maxText) {
 
 const isMessage = item => (item?.role === 'user' || item?.role === 'assistant') && boundedText(item.content)
 
+function images(items) {
+  if (!Array.isArray(items) || items.length > 4 || !items.every(image =>
+    typeof image?.id === 'string' && /^[0-9a-f]{32}$/.test(image.id) && boundedText(image.name, 255))) {
+    throw Error('Выберите до четырёх изображений PNG, JPEG или WebP.')
+  }
+  return items.map(({id,name}) => ({id,name}))
+}
+
 function asConversation(item, legacy = false) {
   if (!boundedText(item?.id, 100) || !item.id || !boundedText(item.draft) || !Array.isArray(item.messages)) return null
   if (!legacy && (item.messages.length > maxMessages || !item.messages.every(isMessage))) return null
   return {
     id: item.id, draft: item.draft,
+    ...(!legacy && item.draftImages?.length ? {draftImages:images(item.draftImages)} : {}),
     messages: (legacy ? item.messages.filter(isMessage).slice(-maxMessages) : item.messages)
-      .map(({ role, content }) => ({ role, content })),
+      .map(({ role, content, images:photos }) => ({ role, content,
+        ...(!legacy && role === 'user' && photos?.length ? {images:images(photos)} : {}) })),
   }
 }
 
@@ -61,7 +71,7 @@ function read(storage) {
     if (chats.some(item => !item) || skills.some(item => !item) ||
         new Set(chats.map(item => item.id)).size !== chats.length ||
         new Set(skills.map(item => item.id)).size !== skills.length) throw Error()
-    return { version: 1, chats, skills, selectedId: chats.some(chat => chat.id === saved.selectedId) ? saved.selectedId : undefined }
+    return { version: 1, chats, skills, browser:saved.browser, tabs:saved.tabs, selectedId: chats.some(chat => chat.id === saved.selectedId) ? saved.selectedId : undefined }
   } catch {
     // Refuse to overwrite an unreadable or newer store.
     throw Error('Хранилище чата повреждено или имеет неподдерживаемый формат.')
@@ -116,6 +126,13 @@ export function createChatPlugin({ storage, model } = {}) {
     saveDraft(id, text) {
       change(({ chats }) => { locate(chats, id).draft = checkedText(text, 'Черновик') })
     },
+    setImages(id, items) {
+      change(({chats}) => { locate(chats,id).draftImages = images(items) })
+    },
+    browser: () => read(storage).browser,
+    setBrowser(settings) { change(state => {state.browser = settings}) },
+    tabs: () => read(storage).tabs,
+    setTabs(tabs) { change(state => {state.tabs = tabs}) },
     listSkills: () => read(storage).skills,
     saveSkill(skill) {
       const safe = asSkill(skill)
@@ -132,13 +149,13 @@ export function createChatPlugin({ storage, model } = {}) {
     deleteSkill(id) {
       change(state => { state.skills = state.skills.filter(item => item.id !== id) })
     },
-    async reply(id, text, { skillId, context } = {}) {
-      if (typeof model !== 'function') throw Error('Подключи и выбери модель для ответа.')
+    async reply(id, text, { skillId, context, respond = model } = {}) {
+      if (typeof respond !== 'function') throw Error('Подключи и выбери модель для ответа.')
       if (pending.has(id)) throw Error('Запрос в этом диалоге уже выполняется.')
       const content = checkedText(text, 'Сообщение').trim()
-      if (!content) throw Error('Напиши сообщение.')
       const state = read(storage)
       const chat = locate(state.chats, id)
+      if (!content && !chat.draftImages?.length) throw Error('Напиши сообщение.')
       const messages = []
       if (skillId !== undefined) {
         const skill = state.skills.find(item => item.id === skillId)
@@ -149,7 +166,7 @@ export function createChatPlugin({ storage, model } = {}) {
         const extra = checkedText(context, 'Дополнительный контекст').trim()
         if (extra) messages.push({ role: 'system', content: 'Дополнительный контекст:\n' + extra })
       }
-      const user = { role: 'user', content }
+      const user = { role: 'user', content, ...(chat.draftImages?.length ? {images:chat.draftImages} : {}) }
       const recent = []
       let historyChars = 0
       for (const message of chat.messages.slice(-30).reverse()) {
@@ -160,11 +177,12 @@ export function createChatPlugin({ storage, model } = {}) {
       messages.push(...recent, { ...user })
       pending.add(id)
       try {
-        const answer = checkedText(await model({ messages }), 'Ответ модели').trim()
+        const answer = checkedText(await respond({ messages }), 'Ответ модели').trim()
         if (!answer) throw Error('Модель вернула пустой ответ.')
         change(({ chats }) => {
           const latest = locate(chats, id)
           latest.messages = [...latest.messages, user, { role: 'assistant', content: answer }].slice(-maxMessages)
+          if (chat.draftImages && JSON.stringify(latest.draftImages) === JSON.stringify(chat.draftImages)) delete latest.draftImages
           if (latest.draft === chat.draft && latest.draft.trim() === content) latest.draft = ''
         })
         return answer

@@ -1,0 +1,14 @@
+{
+  "defaultBudget": 8,
+  "maxBudget": 24,
+  "commands": [
+    { "kind": "read", "label": "Чтение", "description": "Снять актуальное состояние видимой области.", "params": "" },
+    { "kind": "find", "label": "Поиск", "description": "Найти элементы по части подписи или проверить наблюдаемую цель.", "params": "ref или role + label либо role + by + value" },
+    { "kind": "click", "label": "Нажатие", "description": "Нажать видимую кнопку или ссылку.", "params": "ref" },
+    { "kind": "fill", "label": "Ввод текста", "description": "Ввести текст в видимое поле.", "params": "ref, value" },
+    { "kind": "select", "label": "Выбор варианта", "description": "Выбрать вариант списка по точной подписи.", "params": "ref, value" },
+    { "kind": "scroll", "label": "Прокрутка", "description": "Переместить видимую область страницы.", "params": "direction: up | down | top | bottom" },
+    { "kind": "highlight", "label": "Подсветка", "description": "Подсветить видимые элементы.", "params": "ref" },
+    { "kind": "clear", "label": "Снятие подсветки", "description": "Снять подсветку приложения.", "params": "" }
+  ]
+}

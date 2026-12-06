@@ -81,3 +81,24 @@ test('explicit legacy import takes text history only and skips malformed records
     { id: 'first', draft: 'current', messages: [{ role: 'user', content: 'Hello' }] },
   ] })
 })
+
+test('photo-only turns survive failed sends and restart with browser preferences intact', async () => {
+  const storage = store()
+  const chat = createChatPlugin({storage, model: async () => { throw Error('offline') }})
+  const id = chat.createConversation()
+  const photo = { id:'a'.repeat(32), name:'example.png' }
+  chat.setImages(id, [photo])
+  assert.throws(() => chat.setImages(id, [{...photo,id:'../../file'}]))
+  assert.throws(() => chat.setImages(id, Array(5).fill(photo)))
+  await assert.rejects(chat.reply(id,''),/offline/)
+  const restored = createChatPlugin({storage, model: async ({messages}) => {
+    assert.deepEqual(messages.at(-1).images, [photo])
+    return 'Ответ'
+  }})
+  assert.deepEqual(restored.getConversation(id).draftImages, [photo])
+  await restored.reply(id,'')
+  assert.deepEqual(restored.getConversation(id).messages[0].images, [photo])
+  assert.equal(restored.getConversation(id).draftImages?.length ?? 0, 0)
+  restored.setBrowser({budget:3,disabled:['click']})
+  assert.deepEqual(createChatPlugin({storage}).browser(), {budget:3,disabled:['click']})
+})

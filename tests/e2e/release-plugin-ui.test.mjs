@@ -14,7 +14,11 @@ before(async () => {
     const pkg = JSON.parse(await readFile(new URL('../../plugins/' + id + '/package.json', import.meta.url), 'utf8'))
     assert.equal(pkg.id, id)
     if (id === 'autotests') assert.ok(pkg.files['runner.py'])
-    else assert.deepEqual(pkg.files, {})
+    else if (id === 'chat') {
+      assert.equal(pkg.sidebar.worker,'worker.py')
+      assert.deepEqual(Object.keys(pkg.files).sort(),['page.js','worker.py'])
+      assert.ok(pkg.files['page.js'].includes('panelPage'))
+    } else assert.deepEqual(pkg.files, {})
     packages.set(id, pkg)
   }
   server = createServer((req, res) => {

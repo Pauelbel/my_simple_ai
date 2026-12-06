@@ -17,6 +17,10 @@ const require = createRequire(join(apps, 'package.json'))
 const { chromium } = require('playwright-core')
 const live = process.argv.includes('--live')
 const upgrade = process.argv.includes('--upgrade')
+const staged = process.argv.includes('--staged')
+assert.ok(!staged || (!live && !upgrade), 'Staged receipts are a separate offline verification mode.')
+const audit = process.env.MSA_IMPECCABLE
+let debugPort
 const id = 'ai.mysimple.desktop.release-qa-' + randomBytes(8).toString('hex')
 const target = join(apps, 'src-tauri', 'target', 'models-rc')
 const dist = join(target, 'release-ui')
@@ -24,7 +28,7 @@ const notes = await mkdtemp(join(tmpdir(), 'msa-package-notes-'))
 const prefs = join(process.env.APPDATA, id)
 const cfg = {
   identifier: id, build: { frontendDist: './target/models-rc/release-ui' },
-  app: { windows: [{ label: 'main', title: 'My Simple AI plugin verification', visible: false, width: 900, height: 600, minWidth: 900, minHeight: 600 }] }
+  app: { windows: [{ label: 'main', title: 'My Simple AI plugin verification', visible: !!audit, width: 900, height: 600, minWidth: 900, minHeight: 600 }] }
 }
 function build(bin, args, extra) {
   const result = spawnSync(bin, args, { cwd: apps, windowsHide: true, stdio: 'inherit', env: { ...process.env, ...extra } })
@@ -40,6 +44,10 @@ const close = server => new Promise(resolve => server.close(resolve))
 const sleep = n => new Promise(resolve => setTimeout(resolve, n))
 const requests = []
 const model = createServer(async (req, res) => {
+  if (req.url === '/fixture') {
+    res.setHeader('content-type', 'text/html;charset=utf-8')
+    return res.end('<title>Проверка</title><label>Город <input></label><button onclick="document.querySelector(&quot;p&quot;).textContent=this.previousElementSibling.firstElementChild.value">Показать</button><p>Форма</p>')
+  }
   res.setHeader('content-type', 'application/json')
   if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'smoke-local' }] }))
   if (req.url !== '/v1/chat/completions') return res.writeHead(404).end('{}')
@@ -47,6 +55,14 @@ const model = createServer(async (req, res) => {
   for await (const chunk of req) body += chunk
   const { messages } = JSON.parse(body)
   requests.push(messages)
+  if (Array.isArray(messages.at(-1)?.content)) return res.end(JSON.stringify({ choices:[{message:{content:'Изображение получено'}}] }))
+  if (messages[0]?.content.includes('Каждый ход')) {
+    const state = JSON.parse(messages.at(-1).content)
+    const target = state.page?.elements.find(item => item.role === 'button')
+    const click = messages[1].content.includes('выполни нажатие') && target && state.steps.length === 1
+    const decision = click ? {kind:'click',ref:target.ref} : {kind:'answer',text:'Страница проверена'}
+    return res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(decision)}}]}))
+  }
   const extracting = messages[0]?.content.startsWith('Extract at most one')
   res.end(JSON.stringify({ choices: [{ message: { content: extracting ? '{"fact":null}' : 'Готово' } }] }))
 })
@@ -54,6 +70,15 @@ await listen(model)
 const endpoint = 'http://127.0.0.1:' + model.address().port
 const executable = join(target, 'x86_64-pc-windows-gnu/debug/my-simple-ai.exe')
 const listings = JSON.parse(await readFile(join(root, 'plugins/listings.json'), 'utf8'))
+if (staged) {
+  const receipts = join(process.env.LOCALAPPDATA,id,'plugins','packages-v3')
+  await mkdir(receipts,{recursive:true})
+  const catalog = (await readFile(join(root,'plugins/catalog-workspaces.signed.json'))).toString('base64')
+  for(const name of Object.keys(listings)){
+    const pkg = (await readFile(join(root,'plugins',name,'package.json'))).toString('base64')
+    await writeFile(join(receipts,name+'.json'),JSON.stringify({enabled:true,catalog,package:pkg}),{flag:'wx'})
+  }
+}
 if (upgrade) {
   const receipts = join(process.env.LOCALAPPDATA, id, 'plugins', 'packages-v3')
   await mkdir(receipts, {recursive:true})
@@ -69,7 +94,7 @@ const errors = []
 async function start() {
   const reservation = createServer()
   await listen(reservation)
-  const port = reservation.address().port
+  const port = debugPort = reservation.address().port
   await close(reservation)
   const debug = 'http://127.0.0.1:' + port
   app = spawn(executable, [], {
@@ -252,14 +277,16 @@ async function run() {
   await input.fill('Проверка каталога')
   await input.press('Enter')
   await page.getByRole('heading', { name: 'Проверка каталога', level: 2 }).waitFor()
+  await detect('notes')
   await settings()
+  await detect('settings')
   if (upgrade) {
     const legacy = await open('chat')
     await button(legacy, 'Новый диалог').click()
     await legacy.getByRole('textbox', {name:'Сообщение'}).fill('Черновик пакета 1.0.0')
     await page.waitForFunction(() => localStorage.getItem('my-simple-ai.plugins.release.chat.v1')?.includes('Черновик пакета 1.0.0'))
   }
-  for (const id of Object.keys(listings)) await install(id)
+  if (!staged) for (const id of Object.keys(listings)) await install(id)
   if (upgrade) {
     const chat = await open('chat')
     assert.equal(await chat.getByRole('textbox', {name:'Сообщение'}).inputValue(), 'Черновик пакета 1.0.0')
@@ -267,12 +294,39 @@ async function run() {
   }
   const models = await open('models')
   const address = models.getByRole('textbox', { name: 'Адрес сервера' })
-  if (process.argv.includes('--ollama')) {
+  if (process.argv.includes('--ollama') || process.argv.includes('--vision')) {
     await address.fill('http://127.0.0.1:11434')
     await button(models, 'Найти модели').click()
     await button(models, 'Проверить ответ').click()
     await models.getByText(/^Модель ответила: .+/).waitFor({ timeout: 135000 })
     console.log('Live Ollama replied through the packaged Models tab.')
+    if(process.argv.includes('--vision')){
+      const actual=await open('chat')
+      await button(actual,'Новый диалог').click()
+      await actual.locator('input[type=file]').setInputFiles(join(apps,'src-tauri/icons/icon.png'))
+      await actual.getByRole('img',{name:'icon.png'}).waitFor()
+      const message=actual.getByRole('textbox',{name:'Сообщение'})
+      await message.fill('Что изображено на этой картинке? Ответь двумя словами.')
+      await message.press('Enter')
+      await actual.locator('.answer, [role=alert]:not([hidden])').first().waitFor({timeout:95000})
+      const description=await actual.locator('.answer').first().innerText()
+      console.log('Vision result for the app icon:',description.slice(0,130))
+      assert.ok(description.trim().length > 0)
+      await button(actual,'Новый диалог').click()
+      await button(actual,'Открыть браузер').click()
+      const url=actual.getByRole('textbox',{name:'Адрес страницы'})
+      await url.fill(endpoint+'/fixture')
+      await url.press('Enter')
+      await actual.getByRole('img',{name:'Содержимое активной вкладки'}).waitFor({timeout:25000})
+      await message.fill('Как называется кнопка на этой странице? Ответь только её названием.')
+      await message.press('Enter')
+      await actual.locator('.answer, [role=alert]:not([hidden])').first().waitFor({timeout:180000})
+      const answer=await actual.locator('.answer').first().innerText()
+      console.log('Live Ollama page answer:',answer.slice(0,130))
+      assert.match(answer,/Показать/i)
+      await button(actual,'Закрыть браузер').click()
+      await open('models')
+    }
   }
   await address.fill('https://example.com')
   await button(models, 'Найти модели').click()
@@ -291,9 +345,13 @@ async function run() {
   await chat.getByRole('checkbox', { name: /Использовать память/ }).check()
   await chat.getByRole('textbox', { name: 'Сообщение' }).fill('Что ты помнишь про меня?')
   await button(chat, 'Отправить').click()
-  await chat.getByText('Готово', { exact: true }).waitFor()
+  await chat.getByText('Готово', { exact: true }).first().waitFor()
   assert.ok(requests.some(dialogue => dialogue.some(m => m.role === 'system' && m.content.includes(fact))))
   await (await open('chat', true)).getByRole('textbox', { name: 'Название навыка' }).waitFor()
+  if (process.argv.includes('--chat-check')) {
+    await checkChat()
+    if (process.argv.includes('--chat-only')) { assert.deepEqual(errors,[]); return }
+  }
   const workspace = await open('autotests')
   await workspace.getByRole('complementary', { name: 'Проекты автотестов' }).waitFor()
   await button(workspace, 'Новый проект').click()
@@ -323,6 +381,7 @@ async function run() {
         await current.getByRole('heading').first().waitFor()
         await page.screenshot({ path: join(process.env.MSA_SMOKE_SCREENSHOTS, id + (light ? '-light' : '-dark') + '.png') })
       }
+      await detect(id + (light ? '-light' : '-dark'))
       const info = await current.locator('html').evaluate(el => {
         let parentDenied = false, storageDenied = false
         try { parent.document.title } catch { parentDenied = true }
@@ -389,4 +448,105 @@ try {
 } finally {
   await stop()
   await close(model)
+}
+
+async function detect(name) {
+  if (!audit) return
+  const target = process.env.MSA_SMOKE_SCREENSHOTS
+  assert.ok(target, 'Specify a directory for the audit files.')
+  const scan = spawnSync('pwsh.exe', ['-NoProfile','-Command',
+    '& $env:MSA_IMPECCABLE detect --cdp $env:MSA_QA_PORT --target tauri.localhost --json; exit $LASTEXITCODE'], {
+    env:{...process.env, MSA_QA_PORT:String(debugPort)}, encoding:'utf8', windowsHide:true, timeout:100000, maxBuffer:8*1024*1024
+  })
+  if (scan.error) throw scan.error
+  await writeFile(join(target,name+'.json'),scan.stdout || scan.stderr)
+  assert.ok(Array.isArray(JSON.parse(scan.stdout)),scan.stderr)
+  console.log('Impeccable',name,JSON.parse(scan.stdout).length,'findings')
+}
+
+async function checkChat() {
+  const shots = process.env.MSA_SMOKE_SCREENSHOTS
+  async function capture(name) {
+    if (shots) await page.screenshot({path:join(shots,name+'.png')})
+  }
+  const settingsChat=await open('chat',true)
+  await settingsChat.getByRole('spinbutton',{name:'Максимум действий на запрос'}).fill('7')
+  await button(settingsChat,'Сохранить').click()
+  await settingsChat.getByRole('checkbox',{name:/Подсветка/}).uncheck()
+  await capture('browser-settings')
+  await detect('browser-settings')
+  let chat=await open('chat')
+  await button(chat,'Новый диалог').click()
+  await button(chat,'Добавить вложение').click()
+  await button(chat,'Добавить файл').waitFor()
+  const icon=await readFile(join(apps,'src-tauri/icons/icon.png'))
+  const files=chat.locator('input[type=file]')
+  await files.setInputFiles({name:'bad.txt',mimeType:'text/plain',buffer:Buffer.from('bad')})
+  await chat.getByRole('alert').filter({hasText:'PNG'}).waitFor()
+  await files.setInputFiles({name:'Тест.png',mimeType:'image/png',buffer:icon})
+  await button(chat,'Убрать Тест.png').click()
+  await chat.getByRole('textbox',{name:'Сообщение'}).evaluate((field,bytes)=>{
+    const clipboardData=new DataTransfer()
+    clipboardData.items.add(new File([Uint8Array.from(bytes)],'Пример.png',{type:'image/png'}))
+    field.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}))
+  },Array.from(icon))
+  await chat.getByRole('img',{name:'Пример.png'}).waitFor()
+  await stop()
+  await start()
+  chat=await open('chat')
+  await chat.getByRole('img',{name:'Пример.png'}).waitFor()
+  await button(chat,'Отправить').click()
+  await chat.getByText('Изображение получено',{exact:true}).waitFor()
+  assert.ok(requests.some(turn=>turn.at(-1).content?.[1]?.image_url?.url === 'data:image/png;base64,'+icon.toString('base64')))
+  console.log('File validation, clipboard, draft restart and image-only model request passed.')
+  await button(chat,'Открыть браузер').click()
+  const address=chat.getByRole('textbox',{name:'Адрес страницы'})
+  await address.fill('file:///C:/')
+  await address.press('Enter')
+  await chat.getByRole('alert').filter({hasText:'HTTP'}).waitFor()
+  await address.fill(endpoint+'/fixture')
+  await address.press('Enter')
+  await chat.getByRole('img',{name:'Содержимое активной вкладки'}).waitFor({timeout:25000})
+  const message=chat.getByRole('textbox',{name:'Сообщение'})
+  const send=async text=>{await message.fill(text); await message.press('Enter')}
+  await send('Подсвети кнопку «Показать»')
+  await chat.getByRole('alert').filter({hasText:'выключена'}).waitFor()
+  await send('Введи «Казань» в поле «Город» и нажми кнопку «Показать»')
+  await chat.locator('.answer').filter({hasText:'Нажат элемент'}).waitFor()
+  await send('Прочитай страницу')
+  await chat.locator('.answer').filter({hasText:'Казань'}).waitFor()
+  await send('Что на этой странице?')
+  await chat.getByText('Страница проверена',{exact:true}).waitFor()
+  assert.ok(requests.some(turn=>turn[0].content.includes('Каждый ход')&&turn.at(-1).content.includes('Казань')))
+  const requestClick='На этой странице выполни нажатие на кнопку.'
+  await send(requestClick)
+  const confirmation = chat.getByRole('dialog',{name:'Действие в браузере'})
+  await button(confirmation,'Отмена').click()
+  await chat.getByRole('alert').filter({hasText:'остановлено'}).waitFor()
+  assert.equal(await message.inputValue(), requestClick)
+  await send(requestClick)
+  await button(confirmation,'Разрешить').click()
+  await chat.locator('.answer').filter({hasText:'Страница проверена'}).nth(1).waitFor()
+  console.log('Approval and cancellation of model-driven browser actions passed.')
+  await capture('browser-dark')
+  await detect('browser-dark')
+  await button(chat,'Новая вкладка').click()
+  await button(chat,'Закрыть вкладку «Новая вкладка»').click()
+  await chat.getByRole('img',{name:'Содержимое активной вкладки'}).waitFor()
+  await settings()
+  await tab('Общие').click()
+  await page.getByRole('switch',{name:'Тёмная тема'}).click()
+  chat=await open('chat')
+  await button(chat,'Открыть браузер').click()
+  await chat.getByRole('img',{name:'Содержимое активной вкладки'}).waitFor()
+  await capture('browser-light')
+  await detect('browser-light')
+  assert.ok(await chat.locator('html').evaluate(e=>e.scrollWidth<=e.clientWidth+1))
+  await button(chat,'Закрыть браузер').click()
+  await settings()
+  await tab('Общие').click()
+  await page.getByRole('switch',{name:'Тёмная тема'}).click()
+  chat=await open('chat')
+  await button(chat,'Что ты помнишь про меня?').click()
+  console.log('Chat sidebar browser, two tabs, command permissions, interaction, model inspection and themes passed.')
 }

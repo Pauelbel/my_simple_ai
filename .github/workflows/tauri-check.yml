@@ -76,7 +76,7 @@ jobs:
           npm run tauri -- build --ci --target "$TARGET" --config "$RUNNER_TEMP/tauri-release.json" -- --locked
       - run: node ../scripts/tauri-release.mjs stage
       - name: Check out the installer verification for this workflow revision
-        if: env.RELEASE_TAG == 'v1.1.0' || env.RELEASE_TAG == 'v1.1.1' || env.RELEASE_TAG == 'v1.2.0'
+        if: env.RELEASE_TAG == 'v1.1.0' || env.RELEASE_TAG == 'v1.1.1' || env.RELEASE_TAG == 'v1.2.0' || env.RELEASE_TAG == 'v1.3.0'
         uses: actions/checkout@v4
         with:
           ref: ${{ github.workflow_sha }}
@@ -85,7 +85,7 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Verify the signed installer upgrades the previous release
-        if: env.RELEASE_TAG == 'v1.1.0' || env.RELEASE_TAG == 'v1.1.1' || env.RELEASE_TAG == 'v1.2.0'
+        if: env.RELEASE_TAG == 'v1.1.0' || env.RELEASE_TAG == 'v1.1.1' || env.RELEASE_TAG == 'v1.2.0' || env.RELEASE_TAG == 'v1.3.0'
         shell: pwsh
         run: ../release-verification/tests/installer-upgrade.ps1 -Installer "./release-packages/My-Simple-AI_$($env:RELEASE_TAG.Substring(1))_windows-x86_64-setup.exe"
       - uses: actions/upload-artifact@v4

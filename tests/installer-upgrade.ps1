@@ -2,7 +2,7 @@
 param([Parameter(Mandatory)][string]$Installer)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:RUNNER_OS -ne 'Windows' -or $env:RELEASE_TAG -notin 'v1.1.0', 'v1.1.1', 'v1.2.0') {
+    $env:RUNNER_OS -ne 'Windows' -or $env:RELEASE_TAG -notin 'v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.3.0') {
     throw 'This installation test requires the disposable GitHub-hosted Windows release runner.'
 }
 $candidate = (Resolve-Path -LiteralPath $Installer).Path
@@ -112,8 +112,12 @@ function Assert-NoteOpens([string]$Exe, [string]$Expected) {
         } until ($cdp -or [DateTime]::UtcNow -gt $deadline)
         if (-not $cdp) {
             Assert-AccessibleNote $app
-            if ($Expected -in '1.1.1', '1.2.0') {
-                $required = if ($Expected -eq '1.2.0') { 'Чат и навыки', 'Автотесты' } else { 'Модели', 'Чат и навыки', 'Память', 'Автотесты' }
+            if ($Expected -in '1.1.1', '1.2.0', '1.3.0') {
+                $required = switch ($Expected) {
+                    '1.1.1' { 'Модели', 'Чат и навыки', 'Память', 'Автотесты' }
+                    '1.2.0' { 'Чат и навыки', 'Автотесты' }
+                    '1.3.0' { 'Чат' }
+                }
                 $root = [System.Windows.Automation.AutomationElement]::RootElement
                 $scope = [System.Windows.Automation.TreeScope]
                 $pidMatch = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $app.Id)
@@ -128,7 +132,8 @@ function Assert-NoteOpens([string]$Exe, [string]$Expected) {
                     if ($missing.Count -eq 0) { break }
                     Start-Sleep -Milliseconds 250
                 } while ([DateTime]::UtcNow -lt $deadline)
-                if ($Expected -eq '1.2.0' -and ('Модели' -in $names -or 'Память' -in $names)) { throw 'Settings-only plugins must stay in Settings.' }
+                if ($Expected -in '1.2.0', '1.3.0' -and ('Модели' -in $names -or 'Память' -in $names)) { throw 'Settings-only plugins must stay in Settings.' }
+                if ($Expected -eq '1.3.0' -and ('Автотесты' -in $names -or 'Чат и навыки' -in $names)) { throw 'Obsolete workspaces survived the upgrade.' }
                 if ($missing.Count) { throw "Missing plugin buttons in the upgraded notebook: $missing" }
             }
             Write-Host "Installed $Expected displayed the note title and Markdown body through UI Automation."
@@ -153,16 +158,23 @@ const [port, title, content, version, target] = process.argv.slice(2)
       const rail = page.getByRole('navigation', {name: 'Разделы приложения'})
       await page.getByRole('button', {name: 'Настройки', exact: true}).click()
       await nav.getByRole('button', {name: 'Плагины', exact: true}).click()
-      for (const name of ['Модели', 'Чат и навыки', 'Память', 'Автотесты']) {
+      const plugins = version === '1.3.0' ? ['Модели', 'Чат', 'Память'] : ['Модели', 'Чат и навыки', 'Память', 'Автотесты']
+      for (const name of plugins) {
         const row = page.locator('.plugin-row').filter({has: page.getByText(name, {exact:true})})
-        if (version === '1.1.1' || (version === '1.2.0' && ['Чат и навыки', 'Автотесты'].includes(name))) {
+        if (version === '1.1.1' || (version === '1.2.0' && ['Чат и навыки', 'Автотесты'].includes(name)) || name === 'Чат') {
           await rail.getByRole('button', {name, exact:true}).waitFor({timeout:45000})
         } else if (target === '1.1.0') {
           await row.getByRole('button', {name:'Подключить', exact:true}).click({timeout:45000})
         }
         await nav.getByRole('button', {name, exact:true}).waitFor({timeout:45000})
       }
-      console.log('All four installed catalog packages are visible.')
+      if (version === '1.3.0') {
+        const obsolete = {name: /^(Автотесты|Чат и навыки)$/}
+        if (await rail.getByRole('button', obsolete).count() || await nav.getByRole('button', obsolete).count()) {
+          throw Error('Obsolete plugins survived the upgrade.')
+        }
+      }
+      console.log('Verified installed plugins:', plugins.join(', '))
     }
   } finally { await browser.close() }
 })().catch(error => { console.error(error); process.exitCode = 1 })
@@ -177,8 +189,9 @@ const [port, title, content, version, target] = process.argv.slice(2)
 }
 
 $newVersion = $env:RELEASE_TAG.Substring(1)
-$oldVersion = if ($newVersion -eq '1.2.0') { '1.1.1' } elseif ($newVersion -eq '1.1.1') { '1.1.0' } else { '1.0.0' }
+$oldVersion = @{ '1.3.0' = '1.2.0'; '1.2.0' = '1.1.1'; '1.1.1' = '1.1.0'; '1.1.0' = '1.0.0' }[$newVersion]
 $baselineHashes = @{
+    '1.2.0' = '09dbcb43e97a00c8bf9e6dfc5890369b319a11d5c3e93edf4a8add918afae910'
     '1.1.1' = '8c802cba193e0374f9ed9016328cb75f829e8c47a0096a7b4d5cb24b00736a5f'
     '1.1.0' = 'a3d8196d9a869ab6ca675d8fdad57164ce43df23c2f4bc81f14c896659764a5a'
     '1.0.0' = 'b2f44e8e95d36c9e0cb97f0cbaf8e8ab421865670e13a34f3a79868b2a9cd46b'
@@ -196,10 +209,11 @@ $note = Join-Path $notes 'upgrade.md'
 $settings = Join-Path $prefs 'notes-root.json'
 [IO.File]::WriteAllText($note, "# $title`n`n$content`n")
 [IO.File]::WriteAllText($settings, (ConvertTo-Json -InputObject $notes -Compress))
-if ($oldVersion -in '1.1.0', '1.1.1') {
-    # Model an existing 1.1.0 installation using the exact, signed v3 receipt format.
+if ($oldVersion -in '1.1.0', '1.1.1', '1.2.0') {
+    # Recreate receipts using the signed catalog that matches the previous release assets.
     $receiptDir = New-Item -ItemType Directory -Path (Join-Path $local 'plugins/packages-v3') -Force
-    $catalog = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path '../tests/catalog-v3.signed.json')))
+    $fixture = if ($oldVersion -eq '1.2.0') { 'catalog-workspaces.signed.json' } else { 'catalog-v3.signed.json' }
+    $catalog = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path "../tests/$fixture")))
     foreach ($id in 'models', 'chat', 'memory', 'autotests') {
         $oldPackage = Join-Path $work.FullName "$id.json"
         Invoke-WebRequest -Uri "https://github.com/Pauelbel/my_simple_ai/releases/download/v$oldVersion/msa-$id.json" -OutFile $oldPackage -MaximumRetryCount 3

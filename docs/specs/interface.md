@@ -29,7 +29,7 @@
 ## Панели
 
 - Все поверхности используют общие border/background tokens.
-- Шапка рабочей области и полоса вкладок браузера имеют высоту 34 px, включая нижнюю границу.
+- Шапка рабочей области имеет высоту 34 px, включая нижнюю границу.
 - Панель не меняет размер из-за загрузки содержимого.
 - Загрузка показывает skeleton или компактный spinner.
 - Пустое состояние объясняет следующий доступный шаг.
@@ -66,6 +66,6 @@ Design changes to common controls belong in `apps/src/app.css`, not in a tab's s
 - Use `.button` and its modifiers for actions, `.accent-button` for compact icon actions,
   `FieldFrame` or `.control-field` for fields, and `.settings-nav` / `.settings-card` for tabs and forms.
 - Use the global light/dark theme for surfaces, text, borders, radii, focus, and syntax highlighting.
-  Notes, chat Markdown, and the QA Python editor share the syntax colors.
+  Notes and chat follow the same theme.
 - Keep only feature-specific layout in scoped CSS. If an interaction needs a new visual variant,
   add it to the shared controls, and check light and dark plus the existing affected screens.

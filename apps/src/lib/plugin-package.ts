@@ -1,6 +1,6 @@
 const repo = 'https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/tags/'
 const reserved = new Set(['general', 'notes', 'plugins'])
-const supported: Readonly<Record<string, readonly string[]>> = Object.freeze({ models: ['models.local'], chat: ['chat.history', 'chat.skills'], memory: ['memory.local'], autotests: ['tests.local'] })
+const supported: Readonly<Record<string, readonly string[]>> = Object.freeze({ models: ['models.local'], chat: ['chat.history'], memory: ['memory.local'] })
 const maxBytes = 64 * 1024
 export const packageCatalogUrl = 'https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/heads/master/plugins/catalog-v2.json'
 

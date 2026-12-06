@@ -21,7 +21,6 @@
   let contextId = $derived(releaseId(contextProvider?.manifest.id))
   let contextFrame: PluginFrame | undefined = $state()
   let frame: HTMLIFrameElement = $state()!
-  const session = crypto.randomUUID()
   let src = $state('')
   let problem = $state('')
   let port = $state.raw<MessagePort>()
@@ -53,18 +52,17 @@
       return invoke('release_model_request', { provider: id, action: action === 'model-list' ? 'list' : 'probe', server: args.server, model: args.model })
     }
     if (modelProvider && action === 'model-reply') {
-      return invoke('release_model_request', { provider: modelProvider, consumer: id, action: 'reply', ...profile(modelProvider), messages: args.messages })
+      return invoke('release_model_request', { provider: modelProvider, consumer: id, action: 'reply', ...profile(modelProvider), messages: args.messages, images: args.images })
     }
     if (contextFrame && contextId && (action === 'memory-context' || action === 'memory-observe')) {
       if (typeof args.prompt !== 'string' || args.prompt.length > 65536) throw Error('Сообщение для памяти слишком велико.')
       return contextFrame.memoryService(action === 'memory-context' ? 'context' : 'observe', args.prompt)
     }
-    // Only the original API 1 package needs the built-in runner.
-    if (!descriptor?.worker && id === 'autotests' && (action === 'qa-demo' || action === 'qa-project')) {
-      return invoke(action === 'qa-demo' ? 'release_qa_demo' : 'release_qa_project')
+    if (id === 'chat' && action === 'image-store') {
+      return invoke('release_image_store', { bytes: args.bytes, preview: args.preview })
     }
-    if (descriptor?.worker) {
-      return invoke('release_worker_call', { id, session, action, data })
+    if (id === 'chat' && action === 'image-preview') {
+      return invoke('release_image_preview', { id: args.id })
     }
     throw Error('Действие недоступно. Проверьте подключённые плагины в настройках.')
   }
@@ -106,7 +104,6 @@
       window.removeEventListener('message', connect)
       clearTimeout(timer)
       port?.close()
-      if (descriptor?.worker) void invoke('release_worker_close', { id, session }).catch(() => {})
       port = undefined
       for (const finish of requests.values()) finish(false, 'Вкладка плагина закрыта.')
     }

@@ -445,7 +445,7 @@ async fn model_request(
     server: &str,
     model: Option<&str>,
 ) -> Result<ModelReply> {
-    request_with_messages(action, server, model, None).await
+    request_with_messages(action, server, model, None, &[]).await
 }
 
 pub(crate) async fn request_with_messages(
@@ -453,6 +453,7 @@ pub(crate) async fn request_with_messages(
     server: &str,
     model: Option<&str>,
     messages: Option<&[ChatMessage]>,
+    images: &[String],
 ) -> Result<ModelReply> {
     let endpoint = normalize_endpoint(server)?;
     let client = http_client(
@@ -480,6 +481,20 @@ pub(crate) async fn request_with_messages(
             } else {
                 (probe.as_slice(), 256)
             };
+            let mut dialogue = serde_json::json!(dialogue);
+            if let Some(last) = dialogue
+                .as_array_mut()
+                .and_then(|rows| rows.last_mut())
+                .filter(|_| !images.is_empty())
+            {
+                let mut parts = vec![serde_json::json!({"type":"text", "text": last["content"]})];
+                parts.extend(
+                    images.iter().map(
+                        |url| serde_json::json!({"type":"image_url", "image_url":{"url":url}}),
+                    ),
+                );
+                last["content"] = serde_json::Value::Array(parts);
+            }
             let request = |max_tokens| {
                 client
                 .post(format!("{endpoint}/chat/completions"))

@@ -1,12 +1,10 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { CatalogPlugin, InstalledModule, PluginInterface } from './module-settings'
 
-export type PluginId = string
+export type PluginId = 'models' | 'chat' | 'memory'
 export function isPluginId(value: unknown): value is PluginId {
-  return typeof value === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(value)
-    && !/^(?:con|prn|aux|nul|(?:com|lpt)[0-9])$/.test(value)
+  return value === 'models' || value === 'chat' || value === 'memory'
 }
-// A local schema-1 settings module may already have the same plain ID.
 export function releaseId(tab: string | undefined) {
   const id = tab?.startsWith('package:') && tab.slice(8)
   return isPluginId(id) ? id : undefined
@@ -52,7 +50,7 @@ export async function remove(id: PluginId) {
   await invoke('release_remove', { id })
   localStorage.removeItem(dataKey(id))
 }
-export function profile(provider: string) {
+export function profile(provider: PluginId) {
   const raw = readData(provider)
   if (raw) {
     try {

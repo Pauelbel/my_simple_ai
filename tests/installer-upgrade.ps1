@@ -199,7 +199,7 @@ $settings = Join-Path $prefs 'notes-root.json'
 if ($oldVersion -in '1.1.0', '1.1.1') {
     # Model an existing 1.1.0 installation using the exact, signed v3 receipt format.
     $receiptDir = New-Item -ItemType Directory -Path (Join-Path $local 'plugins/packages-v3') -Force
-    $catalog = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path '../plugins/catalog-v3.signed.json')))
+    $catalog = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path '../tests/catalog-v3.signed.json')))
     foreach ($id in 'models', 'chat', 'memory', 'autotests') {
         $oldPackage = Join-Path $work.FullName "$id.json"
         Invoke-WebRequest -Uri "https://github.com/Pauelbel/my_simple_ai/releases/download/v$oldVersion/msa-$id.json" -OutFile $oldPackage -MaximumRetryCount 3

@@ -66,7 +66,7 @@ test('dev-only Models settings discover, recover, restore after reload and delet
   assert.equal(await page.evaluate(() => localStorage.getItem('my-simple-ai.models-preview.v1')), null)
   assert.equal(await models.count(), 0)
 })
-test('chat, memory and autotests have independent dev tabs and work without enabling Models', async t => {
+test('chat and memory have independent dev tabs and work without enabling Models', async t => {
   const vite = await createVite({ server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false } })
   t.after(() => vite.close())
   await vite.listen()
@@ -85,14 +85,12 @@ test('chat, memory and autotests have independent dev tabs and work without enab
     await card.getByRole('button', { name: 'Подключить', exact: true }).click()
     await nav.getByRole('button', { name, exact: true }).click()
   }
-  await connect('Чат и навыки (dev)')
+  await plugins.click()
+  assert.equal(await page.getByText(/Автотесты|Тестовый модуль/).count(), 0)
+  await connect('Чат (dev)')
   await page.getByRole('button', { name: 'Новый диалог' }).click()
   await page.getByRole('textbox', { name: 'Сообщение' }).fill('Сохранить этот черновик')
-  await page.getByText('Историю и навыки можно открыть без неё.', { exact: false }).waitFor()
-  await page.getByRole('textbox', { name: 'Название навыка' }).fill('Краткость')
-  await page.getByRole('textbox', { name: 'Инструкция' }).fill('Отвечай кратко')
-  await page.getByRole('button', { name: 'Сохранить навык' }).click()
-  await page.getByRole('option', { name: 'Краткость' }).first().waitFor({ state: 'attached' })
+  await page.getByText('Историю можно открыть без неё.', { exact: false }).waitFor()
   await connect('Память (dev)')
   await page.getByRole('heading', { name: 'Память', exact: true }).waitFor()
   await page.getByRole('textbox').fill('Предпочитаю короткие ответы')
@@ -102,18 +100,8 @@ test('chat, memory and autotests have independent dev tabs and work without enab
   await page.locator('.plugin-row').filter({ hasText: 'Память (dev)' }).getByRole('button', { name: 'Отключить', exact: true }).click()
   assert.equal(await nav.getByRole('button', { name: 'Память (dev)' }).count(), 0)
   assert.ok(await page.evaluate(() => localStorage.getItem('my-simple-ai.plugins.memory.v1')))
-  await nav.getByRole('button', { name: 'Чат и навыки (dev)' }).click()
+  await nav.getByRole('button', { name: 'Чат (dev)' }).click()
   await page.getByRole('textbox', { name: 'Сообщение' }).waitFor()
   assert.equal(await page.getByRole('textbox', { name: 'Сообщение' }).inputValue(), 'Сохранить этот черновик')
-  await connect('Автотесты (dev)')
-  await page.route('**/__msa-dev/autotests', route => route.fulfill({
-    json: { ok: true, tests: [{ name: 'test_demo.py', status: 'passed' }], message: 'Fixture check passed.' },
-  }))
-  await page.getByRole('button', { name: 'Проверить автотесты' }).click()
-  await page.getByText('Демотест прошёл.', { exact: true }).waitFor()
   assert.equal(await nav.getByRole('button', { name: 'Модели' }).count(), 0)
-  const rejected = await fetch(origin + '/__msa-dev/autotests', {
-    method: 'POST', headers: { origin: 'https://other.invalid', 'x-msa-dev': 'autotests' },
-  })
-  assert.equal(rejected.status, 403)
 })

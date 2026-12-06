@@ -10,15 +10,11 @@ let server, browser, origin
 const packages = new Map()
 
 before(async () => {
-  for (const id of ['models', 'chat', 'memory', 'autotests']) {
+  for (const id of ['models', 'chat', 'memory']) {
     const pkg = JSON.parse(await readFile(new URL('../../plugins/' + id + '/package.json', import.meta.url), 'utf8'))
     assert.equal(pkg.id, id)
-    if (id === 'autotests') assert.ok(pkg.files['runner.py'])
-    else if (id === 'chat') {
-      assert.equal(pkg.sidebar.worker,'worker.py')
-      assert.deepEqual(Object.keys(pkg.files).sort(),['page.js','worker.py'])
-      assert.ok(pkg.files['page.js'].includes('panelPage'))
-    } else assert.deepEqual(pkg.files, {})
+    assert.deepEqual(pkg.files, {})
+    assert.equal(pkg.sidebar.worker, undefined)
     packages.set(id, pkg)
   }
   server = createServer((req, res) => {
@@ -53,8 +49,6 @@ async function open(t, id, options = {}) {
     frame.width = '680'
     frame.height = '490'
     window.calls = []
-    const projects = [{id: 'default', name: 'Основной'}]
-    let recording = false
     window.addEventListener('message', event => {
       if (event.source !== frame.contentWindow || event.data.type !== 'msa-ready') return
       const {port1, port2} = new MessageChannel()
@@ -74,28 +68,6 @@ async function open(t, id, options = {}) {
           case 'model-list': value = ['local-model']; break
           case 'model-probe':
           case 'model-reply': value = 'Готово'; break
-          case 'pick-file': value = 'C:/example/scenarios/test_hello.py'; break
-          case 'qa-demo':
-          case 'qa-project': value = {ok: true, tests: [{name:'test_hello',status:'passed'}], message:'Готово'}; break
-          case 'qa_projects': value = projects; break
-          case 'qa_create_project':
-            value = {id: 'orders', name: data.data.name}
-            projects.push(value)
-            break
-          case 'qa_status': value = {ready: true}; break
-          case 'qa_reports': value = []; break
-          case 'qa_library':
-            if (data.data.request.op !== 'list') throw Error('Unexpected library operation')
-            value = []
-            break
-          case 'qa_record': {
-            const op = data.data.request.op
-            if (op === 'start') recording = true
-            else if (op === 'stop') recording = false
-            else if (op !== 'status') throw Error('Unexpected recorder operation')
-            value = {recording, message: '', failed: false, rows: [], code: ''}
-            break
-          }
           default: throw Error('Unexpected request: ' + data.action)
         }
         port1.postMessage({seq:data.seq,ok:true,value})
@@ -197,39 +169,6 @@ test('Chat workspace keeps a visible conversation list beside the composer and r
   assert.equal(await restored.frame.getByRole('textbox', {name: 'Сообщение', exact: true}).inputValue(), 'Черновик второго диалога')
 })
 
-test('Autotests workspace creates a project and opens its recorder on an explicitly entered URL', async t => {
-  const {page, frame} = await open(t, 'autotests', {view: 'workspace'})
-  const projects = frame.getByRole('complementary', {name: 'Проекты автотестов'})
-  await projects.waitFor()
-  await frame.getByRole('complementary', {name: 'Прогоны'}).waitFor()
-  await projects.getByRole('button', {name: 'Новый проект', exact: true}).click()
-  await projects.getByRole('textbox', {name: 'Название проекта'}).fill('Проверка заказа')
-  await projects.getByRole('button', {name: 'Создать проект', exact: true}).click()
-  await projects.getByRole('button', {name: 'Проверка заказа', exact: true}).waitFor()
-  await frame.getByRole('button', {name: 'Записать тест', exact: true}).click()
-  const url = frame.getByRole('textbox', {name: 'Адрес сайта'})
-  await url.waitFor()
-  assert.equal(await url.inputValue(), '')
-  await url.fill(origin)
-  assert.equal(await page.evaluate(() => window.calls.some(item => item.action === 'qa_record' && item.data.request.op === 'start')), false)
-  await frame.getByRole('button', {name: 'Начать запись', exact: true}).click()
-  await frame.getByRole('button', {name: 'Остановить', exact: true}).click()
-  const start = await page.evaluate(() => window.calls.find(item => item.action === 'qa_record' && item.data.request.op === 'start').data)
-  assert.equal(start.projectId, 'orders')
-  assert.equal(start.request.url, origin)
-  await page.waitForFunction(() => window.calls.some(item => item.action === 'qa_record' && item.data.request.op === 'stop'))
-})
-
-test('Autotests exposes both the local fixture and the native scenario picker', async t => {
-  const {page,frame} = await open(t,'autotests',{view:'settings'})
-  await frame.getByRole('button',{name:'Проверить автотесты'}).click()
-  await frame.getByText('Демотест прошёл.').waitFor()
-  await frame.getByRole('button',{name:'Выбрать сценарии'}).click()
-  await page.waitForFunction(() => window.calls.some(item => item.action === 'qa-project'))
-  assert.equal(await page.evaluate(() => window.calls.find(item => item.action === 'qa-project').data.file), 'C:/example/scenarios/test_hello.py')
-  await frame.getByText('test_hello: пройден').last().waitFor()
-})
-
 test('a failed Memory write shows an error and keeps the previous fact', async t => {
   const { page, frame } = await open(t,'memory')
   await frame.getByRole('textbox',{name:'Факт'}).fill('Я предпочитаю короткие ответы')
@@ -260,4 +199,16 @@ test('each package fits the minimum app viewport in both themes and stays isolat
     assert.ok(dark.fits && light.fits && dark.opaque && light.opaque, id)
     assert.notEqual(dark.background,light.background,id)
   }
+})
+
+test('chat routes requests about web pages to the model as plain text', async t => {
+  const {page, frame} = await open(t, 'chat', {view:'workspace'})
+  await frame.getByRole('button', {name:'Новый диалог'}).click()
+  assert.equal(await frame.getByRole('button', {name:/браузер/i}).count(), 0)
+  const text = 'Открой https://example.org/'
+  await frame.getByRole('textbox', {name:'Сообщение'}).fill(text)
+  await frame.getByRole('button', {name:'Отправить'}).click()
+  await frame.getByText('Готово', {exact:true}).waitFor()
+  assert.deepEqual(await page.evaluate(() => window.calls.filter(item => item.action !== 'save').map(item => item.action)), ['model-reply'])
+  assert.equal(await page.evaluate(() => window.calls.find(item => item.action === 'model-reply').data.messages[0].content), text)
 })

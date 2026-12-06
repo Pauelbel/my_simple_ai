@@ -1,5 +1,5 @@
 // Windows/WebView2 smoke, fresh application identity and temporary notes per invocation.
-// Run with the portable GNU Rust environment. --live tests the GitHub download buttons.
+// Run with the portable GNU Rust environment. --live tests the catalog install buttons.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -21,7 +21,7 @@ const staged = process.argv.includes('--staged')
 assert.ok(!staged || (!live && !upgrade), 'Staged receipts are a separate offline verification mode.')
 const audit = process.env.MSA_IMPECCABLE
 let debugPort
-const id = 'ai.mysimple.desktop.release-qa-' + randomBytes(8).toString('hex')
+const id = 'ai.mysimple.desktop.release-check-' + randomBytes(8).toString('hex')
 const target = join(apps, 'src-tauri', 'target', 'models-rc')
 const dist = join(target, 'release-ui')
 const notes = await mkdtemp(join(tmpdir(), 'msa-package-notes-'))
@@ -44,10 +44,6 @@ const close = server => new Promise(resolve => server.close(resolve))
 const sleep = n => new Promise(resolve => setTimeout(resolve, n))
 const requests = []
 const model = createServer(async (req, res) => {
-  if (req.url === '/fixture') {
-    res.setHeader('content-type', 'text/html;charset=utf-8')
-    return res.end('<title>Проверка</title><label>Город <input></label><button onclick="document.querySelector(&quot;p&quot;).textContent=this.previousElementSibling.firstElementChild.value">Показать</button><p>Форма</p>')
-  }
   res.setHeader('content-type', 'application/json')
   if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'smoke-local' }] }))
   if (req.url !== '/v1/chat/completions') return res.writeHead(404).end('{}')
@@ -56,13 +52,6 @@ const model = createServer(async (req, res) => {
   const { messages } = JSON.parse(body)
   requests.push(messages)
   if (Array.isArray(messages.at(-1)?.content)) return res.end(JSON.stringify({ choices:[{message:{content:'Изображение получено'}}] }))
-  if (messages[0]?.content.includes('Каждый ход')) {
-    const state = JSON.parse(messages.at(-1).content)
-    const target = state.page?.elements.find(item => item.role === 'button')
-    const click = messages[1].content.includes('выполни нажатие') && target && state.steps.length === 1
-    const decision = click ? {kind:'click',ref:target.ref} : {kind:'answer',text:'Страница проверена'}
-    return res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(decision)}}]}))
-  }
   const extracting = messages[0]?.content.startsWith('Extract at most one')
   res.end(JSON.stringify({ choices: [{ message: { content: extracting ? '{"fact":null}' : 'Готово' } }] }))
 })
@@ -73,7 +62,7 @@ const listings = JSON.parse(await readFile(join(root, 'plugins/listings.json'), 
 if (staged) {
   const receipts = join(process.env.LOCALAPPDATA,id,'plugins','packages-v3')
   await mkdir(receipts,{recursive:true})
-  const catalog = (await readFile(join(root,'plugins/catalog-workspaces.signed.json'))).toString('base64')
+  const catalog = (await readFile(join(root,'plugins/catalog-desktop.signed.json'))).toString('base64')
   for(const name of Object.keys(listings)){
     const pkg = (await readFile(join(root,'plugins',name,'package.json'))).toString('base64')
     await writeFile(join(receipts,name+'.json'),JSON.stringify({enabled:true,catalog,package:pkg}),{flag:'wx'})
@@ -82,11 +71,16 @@ if (staged) {
 if (upgrade) {
   const receipts = join(process.env.LOCALAPPDATA, id, 'plugins', 'packages-v3')
   await mkdir(receipts, {recursive:true})
-  const catalog = (await readFile(join(root, 'plugins/catalog-v3.signed.json'))).toString('base64')
-  for (const name of Object.keys(listings)) {
-    const old = spawnSync('git', ['show', 'plugin-' + name + '-v1.0.0:plugins/' + name + '/package.json'], {cwd:root, windowsHide:true})
-    assert.equal(old.status, 0)
-    await writeFile(join(receipts, name + '.json'), JSON.stringify({enabled:true, catalog, package:old.stdout.toString('base64')}), {flag:'wx'})
+  const previous = 'plugin-chat-v1.2.0:plugins/'
+  function historicalFile(path) {
+    const file = spawnSync('git', ['show', previous + path], {cwd:root, windowsHide:true, maxBuffer:4*1024*1024})
+    assert.equal(file.status, 0)
+    return file.stdout.toString('base64')
+  }
+  const catalog = historicalFile('catalog-workspaces.signed.json')
+  for (const name of [...Object.keys(listings), 'autotests']) {
+    const bytes = historicalFile(name + '/package.json')
+    await writeFile(join(receipts, name + '.json'), JSON.stringify({enabled:true, catalog, package:bytes}), {flag:'wx'})
   }
 }
 let app, browser, page
@@ -143,8 +137,9 @@ const row = id => page.locator('.plugin-row').filter({ has: page.getByText(listi
 const frame = id => page.frameLocator('iframe[title="' + listings[id][0] + '"]')
 async function install(id) {
   await manager()
+  if (upgrade && id === 'chat') return
   const version = JSON.parse(await readFile(join(root, 'plugins', id, 'package.json'), 'utf8')).version
-  if (upgrade) await row(id).getByText('1.0.0', { exact:true }).waitFor()
+  if (upgrade) await row(id).getByText('1.1.0', { exact:true }).waitFor()
   if (live) await button(row(id), upgrade ? 'Обновить до ' + version : 'Подключить').click()
   else {
     const details = page.locator('details').filter({ hasText: 'Подключение из файла' })
@@ -158,7 +153,7 @@ async function install(id) {
   await tab(listings[id][0]).locator('svg path').waitFor()
   if (['models', 'memory'].includes(id)) assert.equal(await shortcut.count(), 0)
   else await shortcut.locator('svg path').waitFor()
-  console.log(upgrade ? 'Updated' : 'Installed', id, live ? 'from GitHub' : 'from package.json')
+  console.log(upgrade ? 'Updated' : 'Installed', id, live ? 'from catalog' : 'from package.json')
 }
 async function open(id, settingsOnly = false) {
   if (settingsOnly || ['models', 'memory'].includes(id)) {
@@ -177,99 +172,6 @@ async function open(id, settingsOnly = false) {
   return f
 }
 
-async function checkProjectPicker(qa) {
-  const project = await mkdtemp(join(tmpdir(), 'msa-scenario-'))
-  await mkdir(join(project, 'scenarios'))
-  const selected = join(project, 'scenarios', 'test_local.py')
-  await writeFile(selected, 'def test_local(): assert 1 + 1 == 2\n')
-  const controls = `
-    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-    $root = [System.Windows.Automation.AutomationElement]::RootElement
-    $ae = [System.Windows.Automation.AutomationElement]
-    $tree = [System.Windows.Automation.TreeScope]
-    $pidMatch = [System.Windows.Automation.PropertyCondition]::new($ae::ProcessIdProperty,[int]$env:MSA_SMOKE_PID)
-    $titleMatch = [System.Windows.Automation.PropertyCondition]::new($ae::ClassNameProperty,'#32770')
-    $condition = [System.Windows.Automation.AndCondition]::new($pidMatch,$titleMatch)
-    $deadline = [DateTime]::UtcNow.AddSeconds(12)
-    do { $dialog=$root.FindFirst($tree::Children,$condition); if ($dialog) { break }; Start-Sleep -Milliseconds 100 } until ([DateTime]::UtcNow -gt $deadline)
-    if (!$dialog) { throw 'No file chooser in the isolated application' }
-    function Find-Control($className,$automationId) {
-      $classMatch = [System.Windows.Automation.PropertyCondition]::new($ae::ClassNameProperty,$className)
-      $idMatch = [System.Windows.Automation.PropertyCondition]::new($ae::AutomationIdProperty,$automationId)
-      return $dialog.FindFirst($tree::Descendants,[System.Windows.Automation.AndCondition]::new($classMatch,$idMatch))
-    }
-    $edit = Find-Control 'Edit' '1148'
-    $ok = Find-Control 'Button' '1'
-    if (!$edit.Current.NativeWindowHandle -or !$ok.Current.NativeWindowHandle) { throw 'Filename or confirmation control not available' }
-    if ($edit.Current.ProcessId -ne [int]$env:MSA_SMOKE_PID -or $ok.Current.ProcessId -ne [int]$env:MSA_SMOKE_PID) { throw 'Unexpected file chooser process' }
-    Add-Type -Namespace Smoke -Name Dialog -MemberDefinition @'
-[DllImport("user32.dll", EntryPoint="SendMessageW", CharSet=CharSet.Unicode)]
-public static extern IntPtr SetText(IntPtr hwnd, uint msg, IntPtr param, string text);
-[DllImport("user32.dll", EntryPoint="PostMessageW")]
-public static extern bool Click(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
-'@
-    if ([Smoke.Dialog]::SetText([IntPtr]$edit.Current.NativeWindowHandle,12,[IntPtr]::Zero,$env:MSA_SMOKE_FILE) -eq [IntPtr]::Zero) { throw 'Could not set the fixture path' }
-    if (![Smoke.Dialog]::Click([IntPtr]$ok.Current.NativeWindowHandle,245,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Could not confirm the selected scenario' }
-  `
-  await button(qa, 'Выбрать сценарии').click()
-  const windir = process.env.SystemRoot
-  const result = spawnSync(join(windir, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference='Stop'\n" + controls],
-    { env: { ...process.env, MSA_SMOKE_PID: String(app.pid), MSA_SMOKE_FILE: selected }, windowsHide: true, stdio: 'inherit', timeout: 20000 })
-  assert.equal(result.status, 0, 'The native dialog must select the temporary scenario.')
-  await qa.getByText('test_local: пройден', { exact: true }).waitFor()
-  assert.ok((await qa.locator('code').innerText()).includes(join(project, 'runs')))
-}
-async function recordTest(workspace) {
-  const name = 'MSA-record-' + randomBytes(8).toString('hex')
-  let clicks = 0
-  const fixture = createServer((req, res) => {
-    if (req.url === '/checked') { clicks++; return res.end('ok') }
-    res.setHeader('content-type', 'text/html;charset=utf-8')
-    res.end('<title>' + name + '</title><button data-testid="confirm" onclick="fetch(\'/checked\')">' + name + '</button>')
-  })
-  await listen(fixture)
-  try {
-    await workspace.getByRole('textbox', { name: 'Адрес сайта' }).fill('http://127.0.0.1:' + fixture.address().port)
-    await button(workspace, 'Начать запись').click()
-    await workspace.getByText(/Запись активна/).waitFor({ timeout: 30000 })
-    const click = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
-      Add-Type -AssemblyName WindowsBase,UIAutomationTypes,UIAutomationClient
-      $ae = [System.Windows.Automation.AutomationElement]
-      $scope = [System.Windows.Automation.TreeScope]
-      $condition = [System.Windows.Automation.PropertyCondition]::new($ae::NameProperty, $env:MSA_TEST_CLICK)
-      $end = [datetime]::UtcNow.AddSeconds(12)
-      do {
-        foreach ($win in $ae::RootElement.FindAll($scope::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
-          if ($win.Current.Name -notlike "$env:MSA_TEST_CLICK*") { continue }
-          $element = $win.FindFirst($scope::Descendants, $condition)
-          if ($element -and $element.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
-            $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-            exit 0
-          }
-          foreach ($match in $win.FindAll($scope::Descendants, $condition)) {
-            if ($match.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
-              $match.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-              exit 0
-            }
-          }
-        }
-        Start-Sleep -Milliseconds 150
-      } while ([datetime]::UtcNow -lt $end)
-      exit 1
-    `], { windowsHide: true, timeout: 18000, env: { ...process.env, MSA_TEST_CLICK: name } })
-    assert.equal(click.status, 0, 'The isolated Edge window must expose the fixture button')
-    await workspace.getByRole('combobox', { name: 'Локатор', exact: true }).first().waitFor()
-    await button(workspace, 'Остановить').click()
-    await workspace.getByRole('textbox', {name:'Имя сценария'}).fill('sidebar')
-    await button(workspace, 'Сохранить тест').click()
-    await workspace.getByText('test_sidebar.py', {exact:true}).waitFor()
-    await button(workspace, 'Запустить все тесты').click()
-    await workspace.getByText('Прошёл', {exact:true}).first().waitFor({timeout:60000})
-    assert.ok(clicks >= 2, 'The recorded scenario must click the fixture again')
-    console.log('Recorded an Edge interaction, saved Python and replayed it from the project.')
-  } finally { await close(fixture) }
-}
 async function run() {
   await start()
   await button(page, 'Новая заметка').click()
@@ -281,16 +183,20 @@ async function run() {
   await settings()
   await detect('settings')
   if (upgrade) {
+    assert.deepEqual((await invoke('release_current')).map(item => item.id), ['chat','memory','models'])
+    assert.equal(await rail('Автотесты').count(), 0)
     const legacy = await open('chat')
+    await button(legacy, 'Новый диалог').waitFor()
+    assert.equal(await button(legacy, 'Открыть браузер').count(), 0)
     await button(legacy, 'Новый диалог').click()
-    await legacy.getByRole('textbox', {name:'Сообщение'}).fill('Черновик пакета 1.0.0')
-    await page.waitForFunction(() => localStorage.getItem('my-simple-ai.plugins.release.chat.v1')?.includes('Черновик пакета 1.0.0'))
+    await legacy.getByRole('textbox', {name:'Сообщение'}).fill('Сохранённый черновик')
+    await page.waitForFunction(() => localStorage.getItem('my-simple-ai.plugins.release.chat.v1')?.includes('Сохранённый черновик'))
   }
   if (!staged) for (const id of Object.keys(listings)) await install(id)
   if (upgrade) {
     const chat = await open('chat')
-    assert.equal(await chat.getByRole('textbox', {name:'Сообщение'}).inputValue(), 'Черновик пакета 1.0.0')
-    console.log('Previous chat draft survived the upgrade of all four signed packages.')
+    assert.equal(await chat.getByRole('textbox', {name:'Сообщение'}).inputValue(), 'Сохранённый черновик')
+    console.log('Previous chat draft survived the upgrade of the signed packages.')
   }
   const models = await open('models')
   const address = models.getByRole('textbox', { name: 'Адрес сервера' })
@@ -312,19 +218,6 @@ async function run() {
       const description=await actual.locator('.answer').first().innerText()
       console.log('Vision result for the app icon:',description.slice(0,130))
       assert.ok(description.trim().length > 0)
-      await button(actual,'Новый диалог').click()
-      await button(actual,'Открыть браузер').click()
-      const url=actual.getByRole('textbox',{name:'Адрес страницы'})
-      await url.fill(endpoint+'/fixture')
-      await url.press('Enter')
-      await actual.getByRole('img',{name:'Содержимое активной вкладки'}).waitFor({timeout:25000})
-      await message.fill('Как называется кнопка на этой странице? Ответь только её названием.')
-      await message.press('Enter')
-      await actual.locator('.answer, [role=alert]:not([hidden])').first().waitFor({timeout:180000})
-      const answer=await actual.locator('.answer').first().innerText()
-      console.log('Live Ollama page answer:',answer.slice(0,130))
-      assert.match(answer,/Показать/i)
-      await button(actual,'Закрыть браузер').click()
       await open('models')
     }
   }
@@ -347,36 +240,16 @@ async function run() {
   await button(chat, 'Отправить').click()
   await chat.getByText('Готово', { exact: true }).first().waitFor()
   assert.ok(requests.some(dialogue => dialogue.some(m => m.role === 'system' && m.content.includes(fact))))
-  await (await open('chat', true)).getByRole('textbox', { name: 'Название навыка' }).waitFor()
+  await (await open('chat', true)).getByRole('heading', { name: 'Чат', exact:true }).waitFor()
   if (process.argv.includes('--chat-check')) {
     await checkChat()
     if (process.argv.includes('--chat-only')) { assert.deepEqual(errors,[]); return }
   }
-  const workspace = await open('autotests')
-  await workspace.getByRole('complementary', { name: 'Проекты автотестов' }).waitFor()
-  await button(workspace, 'Новый проект').click()
-  await workspace.getByRole('textbox', { name: 'Название проекта' }).fill('Локальная проверка')
-  await button(workspace, 'Создать проект').click()
-  await button(workspace, 'Локальная проверка').waitFor()
-  await button(workspace, 'Записать тест').click()
-  await workspace.getByRole('textbox', { name: 'Адрес сайта' }).waitFor()
-  if (process.argv.includes('--record')) await recordTest(workspace)
-  const qa = await open('autotests', true)
-  await qa.getByRole('spinbutton', { name: 'Ждать загрузку страницы' }).waitFor()
-  await button(qa, 'Проверить автотесты').click()
-  await qa.getByText('Демотест прошёл.').waitFor({ timeout: 110000 })
-  await qa.getByText(/: пройден$/).waitFor()
-  if (process.argv.includes('--project-picker')) await checkProjectPicker(qa)
   for (const light of [false, true]) {
     if (light) { await settings(); await tab('Общие').click(); await page.getByRole('switch', { name: 'Тёмная тема' }).click() }
     for (const id of Object.keys(listings)) {
       const current = await open(id)
       if (id === 'chat') await current.getByRole('complementary', { name: 'Список чатов' }).waitFor()
-      if (id === 'autotests') {
-        await current.getByRole('complementary', { name: 'Прогоны' }).waitFor()
-        await button(current, 'Локальная проверка').waitFor()
-        if (process.argv.includes('--record')) await current.getByText('test_sidebar.py', {exact:true}).waitFor()
-      }
       if (process.env.MSA_SMOKE_SCREENSHOTS) {
         await current.getByRole('heading').first().waitFor()
         await page.screenshot({ path: join(process.env.MSA_SMOKE_SCREENSHOTS, id + (light ? '-light' : '-dark') + '.png') })
@@ -435,7 +308,7 @@ async function run() {
   await page.getByRole('navigation', { name: 'Разделы приложения' }).getByRole('button', { name: 'Заметки', exact: true }).click()
   await page.getByText('Проверка каталога', { exact: true }).first().waitFor()
   assert.deepEqual(errors, [])
-  console.log('Four real package installs, plugin actions, themes, restart, disable, reconnect, removal and notebook isolation passed.')
+  console.log('All three packages, plugin actions, themes, restart, disable, reconnect, removal and notebook isolation passed.')
 }
 try {
   await run()
@@ -465,16 +338,6 @@ async function detect(name) {
 }
 
 async function checkChat() {
-  const shots = process.env.MSA_SMOKE_SCREENSHOTS
-  async function capture(name) {
-    if (shots) await page.screenshot({path:join(shots,name+'.png')})
-  }
-  const settingsChat=await open('chat',true)
-  await settingsChat.getByRole('spinbutton',{name:'Максимум действий на запрос'}).fill('7')
-  await button(settingsChat,'Сохранить').click()
-  await settingsChat.getByRole('checkbox',{name:/Подсветка/}).uncheck()
-  await capture('browser-settings')
-  await detect('browser-settings')
   let chat=await open('chat')
   await button(chat,'Новый диалог').click()
   await button(chat,'Добавить вложение').click()
@@ -498,55 +361,6 @@ async function checkChat() {
   await button(chat,'Отправить').click()
   await chat.getByText('Изображение получено',{exact:true}).waitFor()
   assert.ok(requests.some(turn=>turn.at(-1).content?.[1]?.image_url?.url === 'data:image/png;base64,'+icon.toString('base64')))
-  console.log('File validation, clipboard, draft restart and image-only model request passed.')
-  await button(chat,'Открыть браузер').click()
-  const address=chat.getByRole('textbox',{name:'Адрес страницы'})
-  await address.fill('file:///C:/')
-  await address.press('Enter')
-  await chat.getByRole('alert').filter({hasText:'HTTP'}).waitFor()
-  await address.fill(endpoint+'/fixture')
-  await address.press('Enter')
-  await chat.getByRole('img',{name:'Содержимое активной вкладки'}).waitFor({timeout:25000})
-  const message=chat.getByRole('textbox',{name:'Сообщение'})
-  const send=async text=>{await message.fill(text); await message.press('Enter')}
-  await send('Подсвети кнопку «Показать»')
-  await chat.getByRole('alert').filter({hasText:'выключена'}).waitFor()
-  await send('Введи «Казань» в поле «Город» и нажми кнопку «Показать»')
-  await chat.locator('.answer').filter({hasText:'Нажат элемент'}).waitFor()
-  await send('Прочитай страницу')
-  await chat.locator('.answer').filter({hasText:'Казань'}).waitFor()
-  await send('Что на этой странице?')
-  await chat.getByText('Страница проверена',{exact:true}).waitFor()
-  assert.ok(requests.some(turn=>turn[0].content.includes('Каждый ход')&&turn.at(-1).content.includes('Казань')))
-  const requestClick='На этой странице выполни нажатие на кнопку.'
-  await send(requestClick)
-  const confirmation = chat.getByRole('dialog',{name:'Действие в браузере'})
-  await button(confirmation,'Отмена').click()
-  await chat.getByRole('alert').filter({hasText:'остановлено'}).waitFor()
-  assert.equal(await message.inputValue(), requestClick)
-  await send(requestClick)
-  await button(confirmation,'Разрешить').click()
-  await chat.locator('.answer').filter({hasText:'Страница проверена'}).nth(1).waitFor()
-  console.log('Approval and cancellation of model-driven browser actions passed.')
-  await capture('browser-dark')
-  await detect('browser-dark')
-  await button(chat,'Новая вкладка').click()
-  await button(chat,'Закрыть вкладку «Новая вкладка»').click()
-  await chat.getByRole('img',{name:'Содержимое активной вкладки'}).waitFor()
-  await settings()
-  await tab('Общие').click()
-  await page.getByRole('switch',{name:'Тёмная тема'}).click()
-  chat=await open('chat')
-  await button(chat,'Открыть браузер').click()
-  await chat.getByRole('img',{name:'Содержимое активной вкладки'}).waitFor()
-  await capture('browser-light')
-  await detect('browser-light')
-  assert.ok(await chat.locator('html').evaluate(e=>e.scrollWidth<=e.clientWidth+1))
-  await button(chat,'Закрыть браузер').click()
-  await settings()
-  await tab('Общие').click()
-  await page.getByRole('switch',{name:'Тёмная тема'}).click()
-  chat=await open('chat')
   await button(chat,'Что ты помнишь про меня?').click()
-  console.log('Chat sidebar browser, two tabs, command permissions, interaction, model inspection and themes passed.')
+  console.log('File validation, clipboard, draft restart and image-only model request passed.')
 }

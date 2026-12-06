@@ -33,12 +33,6 @@ function asConversation(item, legacy = false) {
   }
 }
 
-function asSkill(item) {
-  if (!item || typeof item.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(item.id) ||
-      !boundedText(item.name, 120) || !item.name.trim() || !boundedText(item.text) || !item.text.trim()) return null
-  return { id: item.id, name: item.name.trim(), text: item.text.trim() }
-}
-
 // The legacy store used several model-scoped groups, including a canonical "all" group.
 // Import is opt-in. Media, native traces and model settings are not part of this text slice.
 export function importLegacyHistory(data) {
@@ -60,18 +54,15 @@ export function importLegacyHistory(data) {
 
 function read(storage) {
   const serialized = storage.getItem(chatStorageKey)
-  if (serialized == null) return { version: 1, chats: [], skills: [] }
+  if (serialized == null) return { version: 1, chats: [] }
   try {
     if (!boundedText(serialized, maxChars)) throw Error()
     const saved = JSON.parse(serialized)
-    if (saved?.version !== 1 || !Array.isArray(saved.chats) || !Array.isArray(saved.skills) ||
-        saved.chats.length > maxItems || saved.skills.length > maxItems) throw Error()
+    if (saved?.version !== 1 || !Array.isArray(saved.chats) || saved.chats.length > maxItems) throw Error()
     const chats = saved.chats.map(item => asConversation(item))
-    const skills = saved.skills.map(asSkill)
-    if (chats.some(item => !item) || skills.some(item => !item) ||
-        new Set(chats.map(item => item.id)).size !== chats.length ||
-        new Set(skills.map(item => item.id)).size !== skills.length) throw Error()
-    return { version: 1, chats, skills, browser:saved.browser, tabs:saved.tabs, selectedId: chats.some(chat => chat.id === saved.selectedId) ? saved.selectedId : undefined }
+    if (chats.some(item => !item) || new Set(chats.map(item => item.id)).size !== chats.length) throw Error()
+    // Preserve unrecognized preferences from older installations without using them in requests.
+    return { ...saved, chats, selectedId: chats.some(chat => chat.id === saved.selectedId) ? saved.selectedId : undefined }
   } catch {
     // Refuse to overwrite an unreadable or newer store.
     throw Error('Хранилище чата повреждено или имеет неподдерживаемый формат.')
@@ -89,7 +80,7 @@ export function createChatPlugin({ storage, model } = {}) {
     const next = read(storage)
     const result = update(next)
     const serialized = JSON.stringify(next)
-    if (serialized.length > maxChars) throw Error('Хранилище чата заполнено. Удали ненужный диалог или навык.')
+    if (serialized.length > maxChars) throw Error('Хранилище чата заполнено. Удали ненужный диалог.')
     storage.setItem(chatStorageKey, serialized)
     return result
   }
@@ -129,39 +120,14 @@ export function createChatPlugin({ storage, model } = {}) {
     setImages(id, items) {
       change(({chats}) => { locate(chats,id).draftImages = images(items) })
     },
-    browser: () => read(storage).browser,
-    setBrowser(settings) { change(state => {state.browser = settings}) },
-    tabs: () => read(storage).tabs,
-    setTabs(tabs) { change(state => {state.tabs = tabs}) },
-    listSkills: () => read(storage).skills,
-    saveSkill(skill) {
-      const safe = asSkill(skill)
-      if (!safe) throw Error('Проверь идентификатор, название и текст навыка.')
-      change(({ skills }) => {
-        const index = skills.findIndex(item => item.id === safe.id)
-        if (index >= 0) skills[index] = safe
-        else {
-          if (skills.length >= maxItems) throw Error('Достигнут предел числа навыков.')
-          skills.push(safe)
-        }
-      })
-    },
-    deleteSkill(id) {
-      change(state => { state.skills = state.skills.filter(item => item.id !== id) })
-    },
-    async reply(id, text, { skillId, context, respond = model } = {}) {
-      if (typeof respond !== 'function') throw Error('Подключи и выбери модель для ответа.')
+    async reply(id, text, { context } = {}) {
+      if (typeof model !== 'function') throw Error('Подключи и выбери модель для ответа.')
       if (pending.has(id)) throw Error('Запрос в этом диалоге уже выполняется.')
       const content = checkedText(text, 'Сообщение').trim()
       const state = read(storage)
       const chat = locate(state.chats, id)
       if (!content && !chat.draftImages?.length) throw Error('Напиши сообщение.')
       const messages = []
-      if (skillId !== undefined) {
-        const skill = state.skills.find(item => item.id === skillId)
-        if (!skill) throw Error('Навык не найден.')
-        messages.push({ role: 'system', content: 'Выбранный навык «' + skill.name + '»:\n' + skill.text })
-      }
       if (context !== undefined) {
         const extra = checkedText(context, 'Дополнительный контекст').trim()
         if (extra) messages.push({ role: 'system', content: 'Дополнительный контекст:\n' + extra })
@@ -177,7 +143,7 @@ export function createChatPlugin({ storage, model } = {}) {
       messages.push(...recent, { ...user })
       pending.add(id)
       try {
-        const answer = checkedText(await respond({ messages }), 'Ответ модели').trim()
+        const answer = checkedText(await model({ messages }), 'Ответ модели').trim()
         if (!answer) throw Error('Модель вернула пустой ответ.')
         change(({ chats }) => {
           const latest = locate(chats, id)

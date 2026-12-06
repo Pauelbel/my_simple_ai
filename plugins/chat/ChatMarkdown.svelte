@@ -1,43 +1,16 @@
 <script module lang="ts">
-  import type { Definition, RootContent } from 'mdast'
+  import type { RootContent } from 'mdast'
   import remarkGfm from 'remark-gfm'
   import remarkParse from 'remark-parse'
   import { unified } from 'unified'
 
   const parser = unified().use(remarkParse).use(remarkGfm)
 
-  function collectDefinitions(children: readonly RootContent[], definitions = new Map<string, Definition>()) {
-    for (const node of children) {
-      if (node.type === 'definition' && !definitions.has(node.identifier)) definitions.set(node.identifier, node)
-      if ('children' in node) collectDefinitions(node.children, definitions)
-    }
-    return definitions
-  }
-
-  function webUrl(value: string): string | undefined {
-    try {
-      const url = new URL(value)
-      if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password) {
-        return url.href
-      }
-    } catch {
-      // There is no base URL for model-generated relative links.
-    }
-  }
 </script>
 
 <script lang="ts">
-  let { content, onOpenLink }: {
-    content: string
-    onOpenLink?: (url: string) => boolean
-  } = $props()
+  let { content }: { content: string } = $props()
   const document = $derived(parser.parse(content))
-  const definitions = $derived(collectDefinitions(document.children))
-  let linkError = $state('')
-
-  function openLink(url: string) {
-    linkError = onOpenLink?.(url) ? '' : 'Не удалось открыть ссылку. Проверьте, есть ли место для новой вкладки.'
-  }
 </script>
 
 {#snippet nodes(children: readonly RootContent[])}
@@ -67,11 +40,7 @@
         {@render nodes(node.children)}
       </li>
     {:else if node.type === 'link' || node.type === 'linkReference'}
-      {@const link = node.type === 'link' ? node : definitions.get(node.identifier)}
-      {@const url = link && webUrl(link.url)}
-      {#if url && onOpenLink}
-        <button type="button" class="markdown-link" title={url} onclick={() => openLink(url)}>{@render nodes(node.children)}</button>
-      {:else}{@render nodes(node.children)}{/if}
+      {@render nodes(node.children)}
     {:else if node.type === 'image' || node.type === 'imageReference'}{node.alt ?? ''}
     {:else if node.type === 'table'}
       {@const [head, ...body] = node.children}
@@ -94,5 +63,4 @@
 
 <div class="message-markdown">
   {@render nodes(document.children)}
-  {#if linkError}<p role="status">{linkError}</p>{/if}
 </div>

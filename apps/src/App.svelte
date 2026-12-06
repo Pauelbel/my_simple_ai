@@ -5,8 +5,7 @@
   import NotesSettings from './lib/NotesSettings.svelte'
   import GeneralSettings from './lib/GeneralSettings.svelte'
   import { interfaceFonts, findInterfaceFont } from './lib/interface-fonts'
-  import { bundledCatalog, fetchPluginCatalog } from './lib/plugin-catalog'
-  import { applyCatalogPlugin, buildSettingsTabs, moduleRegistryKey, pluginUpdates, type CatalogPlugin, readModuleRegistry, registrableModule, type InstalledModule, type ModulePackage } from './lib/module-settings'
+  import { applyCatalogPlugin, buildSettingsTabs, moduleRegistryKey, pluginUpdates, type CatalogPlugin, readModuleRegistry, type InstalledModule } from './lib/module-settings'
   import NotebookModuleManager from './lib/NotebookModuleManager.svelte'
   import PluginFrame from './lib/PluginFrame.svelte'
   import * as release from './lib/release-plugins'
@@ -27,7 +26,6 @@
   let settingsBusy = $state(false)
   let modules = $state<InstalledModule[]>([])
   const modelsPackageId = 'models'
-  const legacyModelsPreviewId = 'models-preview'
   type ModelsPackageHost = typeof import('./lib/dev-models-package')
   let packageHost: ModelsPackageHost | undefined
   let nativeHost: typeof import('./lib/native-models') | undefined
@@ -43,22 +41,15 @@
   let allModules = $derived([...modules, ...releaseModules, ...(modelsPackage ? [modelsPackage] : [])])
   const chatPreviewId = 'chat-preview'
   const memoryPreviewId = 'memory-preview'
-  const autotestsPreviewId = 'autotests-preview'
 
   const previewEntry = (id: string, label: string, description: string): CatalogPlugin => ({
     version: '0.1.0', manifest: { schemaVersion: 1, id, label, description, setting: { label: 'Предпросмотр', default: true } },
   })
   const devEntries = [
-    previewEntry(chatPreviewId, 'Чат и навыки (dev)', 'Локальные диалоги и текстовые навыки. Для ответа нужен плагин «Модели».'),
+    previewEntry(chatPreviewId, 'Чат (dev)', 'Локальные диалоги и черновики. Для ответа нужен плагин «Модели».'),
     previewEntry(memoryPreviewId, 'Память (dev)', 'Своя вкладка для просмотра, правки и удаления сохранённых фактов.'),
-    previewEntry(autotestsPreviewId, 'Автотесты (dev)', 'Проверка отдельного запуска Playwright на встроенном демо без модели.'),
   ]
-  function withDevPreview(items: CatalogPlugin[]) {
-    const publicItems = items.filter(item => !item.manifest.id.endsWith('-preview') && item.manifest.id !== modelsPackageId)
-    return import.meta.env.DEV ? [...publicItems, ...devEntries] : publicItems
-  }
-  let legacyCatalog = $state<CatalogPlugin[]>(withDevPreview(bundledCatalog))
-  let catalog = $derived([...legacyCatalog,
+  let catalog = $derived([...(import.meta.env.DEV ? devEntries : []),
     ...releaseOffers,
     ...packageEntries.map(entry => packageHost!.asCatalogPlugin(entry)),
     ...(nativeOffer ? [nativeOffer] : []),
@@ -72,14 +63,13 @@
     if (catalogChecking) return
     catalogChecking = true
     try {
-      const problems = await Promise.all([
-        fetchPluginCatalog().then(items => { legacyCatalog = withDevPreview(items); return '' },
-          () => 'Не удалось загрузить каталог с GitHub. Показываю последний доступный список.'),
-        import.meta.env.DEV ? import('./lib/dev-models-package').then(refreshModelsPackages, () => 'Не удалось открыть менеджер пакетов.') :
-          __MSA_MODELS_CANDIDATE__ && isTauri()
-            ? import('./lib/native-models').then(refreshNativeModels, () => 'Не удалось открыть менеджер пакетов.') : releaseBuild ? refreshReleasePackages() : '',
-      ])
-      catalogStatus = problems.filter(Boolean).join(' ')
+      if (import.meta.env.DEV) {
+        catalogStatus = await import('./lib/dev-models-package').then(refreshModelsPackages, () => 'Не удалось открыть менеджер пакетов.')
+      } else if (__MSA_MODELS_CANDIDATE__ && isTauri()) {
+        catalogStatus = await import('./lib/native-models').then(refreshNativeModels, () => 'Не удалось открыть менеджер пакетов.')
+      } else if (releaseBuild) {
+        catalogStatus = await refreshReleasePackages()
+      }
     } finally { catalogChecking = false }
   }
 
@@ -188,16 +178,13 @@
   })
 
   function storeModules(next: InstalledModule[]) {
-    try { localStorage.setItem(moduleRegistryKey, JSON.stringify(next)) }
+    try {
+      const inactive = readModuleRegistry(localStorage.getItem(moduleRegistryKey))
+        .filter(entry => !devEntries.some(item => item.manifest.id === entry.manifest.id))
+      localStorage.setItem(moduleRegistryKey, JSON.stringify([...inactive, ...next]))
+    }
     catch { throw new Error('Не удалось сохранить список модулей. Проверьте доступ к настройкам приложения.') }
     modules = next
-  }
-
-  function installModule(manifest: ModulePackage) {
-    if (!releaseBuild && (manifest.id === modelsPackageId || manifest.id === legacyModelsPreviewId)) {
-      throw new Error('Плагин «Модели» подключается только из каталога.')
-    }
-    storeModules(registrableModule(modules, manifest))
   }
 
   async function reconnectModule(entry: InstalledModule) {
@@ -207,7 +194,7 @@
       await changeNativePackage(() => nativeHost!.enable(true))
     } else if (import.meta.env.DEV && entry.manifest.id === modelsPackageId) {
       storeModelsPackage({ ...entry, installed: true })
-    } else installModule(entry.manifest)
+    } else storeModules(modules.map(item => item.manifest.id === entry.manifest.id ? { ...item, installed: true } : item))
   }
 
   async function disconnectModule(id: string) {
@@ -245,15 +232,6 @@
       if (id === memoryPreviewId) localStorage.removeItem('my-simple-ai.plugins.memory.v1')
     }
     if (settingsTab === id) settingsTab = 'plugins'
-  }
-
-  function changeModuleValue(id: string, value: boolean) {
-    try {
-      storeModules(modules.map(entry => entry.manifest.id === id ? { ...entry, value } : entry))
-      moduleError = ''
-    } catch (error) {
-      moduleError = error instanceof Error ? error.message : String(error)
-    }
   }
 
   let noteFolderWidth = $state(176)
@@ -908,8 +886,13 @@
     void refreshCatalog()
     const catalogTimer = setInterval(() => { void refreshCatalog() }, 4 * 60 * 60 * 1000)
     try {
-      const saved = readModuleRegistry(localStorage.getItem(moduleRegistryKey))
-      modules = releaseBuild ? saved : saved.filter(entry => entry.manifest.id !== modelsPackageId && entry.manifest.id !== legacyModelsPreviewId)
+      if (import.meta.env.DEV) {
+        const saved = readModuleRegistry(localStorage.getItem(moduleRegistryKey))
+        modules = devEntries.flatMap(plugin => {
+          const entry = saved.find(item => item.manifest.id === plugin.manifest.id)
+          return entry ? [{ ...entry, ...plugin }] : []
+        })
+      }
     }
     catch { moduleError = 'Не удалось прочитать список модулей. Блокнот работает без них.' }
     let disposed = false
@@ -1080,35 +1063,12 @@
           {:catch}
             <p class="error-banner" role="alert">Не удалось открыть настройки памяти.</p>
           {/await}
-        {:else if import.meta.env.DEV && selectedModule?.manifest.id === autotestsPreviewId}
-          {#await import('./lib/AutotestsWorkspacePreview.svelte') then loaded}
-            <loaded.default />
-          {:catch}
-            <p class="error-banner" role="alert">Не удалось открыть автотесты.</p>
-          {/await}
-        {:else if selectedModule}
-          <div class="settings-content">
-            <section class="settings-card">
-              <strong>{selectedModule.manifest.label}</strong>
-              <p>{selectedModule.manifest.description}</p>
-              <label>
-                <input type="checkbox" checked={selectedModule.value} disabled={updating || settingsBusy}
-                  onchange={event => {
-                    if (selectedModule) {
-                      changeModuleValue(selectedModule.manifest.id, event.currentTarget.checked)
-                      event.currentTarget.checked = selectedModule.value
-                    }
-                  }} />
-                {selectedModule.manifest.setting.label}
-              </label>
-            </section>
-          </div>
         {:else if settingsTab === 'notes'}
           <NotesSettings onChange={updateNotesFolder} disabled={updating} bind:busy={settingsBusy} />
         {:else if settingsTab === 'plugins'}
           <NotebookModuleManager modules={allModules} {catalog} {catalogStatus} checking={catalogChecking} disabled={updating || settingsBusy || nativeMutating}
             onPackageFile={releaseBuild ? async source => rememberPackage(await release.installFile(source)) : undefined}
-            onReconnect={reconnectModule} onInstall={installModule} onDisconnect={disconnectModule} onDelete={deleteModule}
+            onReconnect={reconnectModule} onDisconnect={disconnectModule} onDelete={deleteModule}
             onApply={applyAvailablePlugin} onRefresh={refreshCatalog} />
         {:else}
           <GeneralSettings {dark} font={interfaceFont} disabled={updating} onToggleTheme={toggleTheme} onFont={changeInterfaceFont} />

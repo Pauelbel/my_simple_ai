@@ -11,12 +11,10 @@ export type PluginInterface = {
   iconPath: string
   provides: string[]
   uses: string[]
-  worker?: string
 }
 export type InstalledModule = { sidebar?: PluginInterface; manifest: ModulePackage; installed: boolean; value: boolean; version?: string }
 
 export const moduleRegistryKey = 'my-simple-ai.module-registry.v1'
-export const maxModuleSize = 32768
 const maxEntries = 24
 
 function matchesShape(value: unknown, keys: string[]): value is Record<string, unknown> {
@@ -48,15 +46,6 @@ function validateModule(data: unknown): ModulePackage {
   }
 }
 
-export function decodeModule(source: string): ModulePackage {
-  if (source.length > maxModuleSize) throw new Error('Описание модуля больше 32 КБ.')
-  let parsed: unknown
-  try { parsed = JSON.parse(source.replace(/^\uFEFF/, '')) } catch {
-    throw new Error('Файл не является корректным JSON.')
-  }
-  return validateModule(parsed)
-}
-
 export function readModuleRegistry(source: string | null): InstalledModule[] {
   if (source === null) return []
   const parsed: unknown = JSON.parse(source)
@@ -76,14 +65,6 @@ export function readModuleRegistry(source: string | null): InstalledModule[] {
   })
 }
 
-export function registrableModule(registry: readonly InstalledModule[], manifest: ModulePackage): InstalledModule[] {
-  const prior = registry.find(entry => entry.manifest.id === manifest.id)
-  if (prior?.installed) throw new Error('Этот модуль уже подключён.')
-  if (!prior && registry.length >= maxEntries) throw new Error('Достигнут предел списка модулей.')
-  const next = { manifest, installed: true, value: prior?.value ?? manifest.setting.default, ...(prior?.version ? { version: prior.version } : {}) }
-  return prior ? registry.map(entry => entry === prior ? next : entry) : [...registry, next]
-}
-
 export function buildSettingsTabs(registry: readonly InstalledModule[]) {
   return [
     ...coreTabs,
@@ -98,7 +79,6 @@ const coreTabs = [
 ]
 const coreTabIds = new Set(coreTabs.map(tab => tab.id))
 export type CatalogPlugin = { version: string; manifest: ModulePackage }
-export const maxCatalogSize = 64 * 1024
 
 function isVersion(value: unknown): value is string {
   return typeof value === 'string' && /^(0|[1-9]\d{0,3})(\.(0|[1-9]\d{0,3})){2}$/.test(value)
@@ -110,23 +90,6 @@ function newer(version: string, previous: string | undefined) {
   const b = previous.split('.').map(Number)
   const diff = a.map((n, i) => n - b[i]).find(n => n !== 0)
   return (diff ?? 0) > 0
-}
-
-export function decodePluginCatalog(source: string): CatalogPlugin[] {
-  if (source.length > maxCatalogSize) throw new Error('Каталог слишком большой.')
-  const data: unknown = JSON.parse(source.replace(/^\uFEFF/, ''))
-  if (!matchesShape(data, ['schemaVersion', 'plugins']) || data.schemaVersion !== 1 ||
-    !Array.isArray(data.plugins) || data.plugins.length > maxEntries) {
-    throw new Error('Каталог плагинов не поддерживается.')
-  }
-  const ids = new Set<string>()
-  return data.plugins.map((entry: unknown) => {
-    if (!matchesShape(entry, ['version', 'manifest']) || !isVersion(entry.version)) throw new Error('Неверная версия плагина.')
-    const manifest = validateModule(entry.manifest)
-    if (ids.has(manifest.id)) throw new Error('Плагин повторяется в каталоге.')
-    ids.add(manifest.id)
-    return { version: entry.version, manifest }
-  })
 }
 
 export function pluginUpdates(registry: readonly InstalledModule[], catalog: readonly CatalogPlugin[]) {

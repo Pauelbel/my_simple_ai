@@ -1,13 +1,12 @@
 import { defineConfig } from 'vite'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { modelsDevTransport } from '../plugins/models/dev-transport.mjs'
-import { autotestsDevTransport } from '../plugins/autotests/dev-transport.mjs'
 
 import { pluginPackagesDevTransport } from '../plugins/models/dev-package-transport.mjs'
 
 export default defineConfig(({ command }) => ({
   define: { __MSA_MODELS_CANDIDATE__: JSON.stringify(command === 'build' && process.env.VITE_MSA_MODELS_HOST === 'candidate') },
-  plugins: [svelte(), modelsDevTransport(), autotestsDevTransport(), pluginPackagesDevTransport()],
+  plugins: [svelte(), modelsDevTransport(), pluginPackagesDevTransport()],
   resolve: { dedupe: ['svelte', 'remark-gfm', 'remark-parse', 'unified'] },
   optimizeDeps: { include: ['remark-gfm', 'remark-parse', 'unified'] },
   clearScreen: false,
@@ -15,7 +14,7 @@ export default defineConfig(({ command }) => ({
     host: '127.0.0.1',
     port: 1421,
     strictPort: true,
-    fs: { allow: ['.', '../plugins/catalog.json', '../plugins/models', '../plugins/chat', '../plugins/memory', '../plugins/autotests/AutotestsPreview.svelte'] },
+    fs: { allow: ['.', '../plugins/models', '../plugins/chat', '../plugins/memory'] },
     watch: { ignored: ['**/src-tauri/target/**'] },
   },
   build: {

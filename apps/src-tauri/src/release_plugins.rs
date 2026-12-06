@@ -15,16 +15,25 @@ use tauri::{
 };
 
 const MAX_CATALOG_ENTRIES: usize = 64;
-pub(crate) const QA_FILES: [&str; 6] = [
-    "runner.py",
-    "qa_suite.py",
-    "auth_run.py",
-    "demo_recorder.py",
-    "report_export.py",
-    "requirements.txt",
-];
+const BUNDLED_CATALOG: &[u8] = include_bytes!("../../../plugins/catalog-desktop.signed.json");
+const BUNDLED_CHAT: &[u8] = include_bytes!("../../../plugins/chat/package.json");
+const MIN_CHAT_VERSION: [u16; 3] = [1, 3, 0];
+
+fn bundled(id: &str) -> Option<&'static [u8]> {
+    match id {
+        "chat" => Some(BUNDLED_CHAT),
+        "models" => Some(include_bytes!("../../../plugins/models/package.json")),
+        "memory" => Some(include_bytes!("../../../plugins/memory/package.json")),
+        _ => None,
+    }
+}
+
+fn supported(id: &str) -> bool {
+    bundled(id).is_some()
+}
+
 const CONTEXT: &[u8] = b"my-simple-ai:plugin-catalog:v3\0";
-const CATALOG: &str = "https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/heads/master/plugins/catalog-workspaces.signed.json";
+const CATALOG: &str = "https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/heads/master/plugins/catalog-desktop.signed.json";
 const TAGS: &str = "https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/tags";
 const MAX_CATALOG: usize = 64 * 1024;
 const MAX_PACKAGE: usize = 2 * 1024 * 1024;
@@ -49,7 +58,9 @@ impl ReleasePlugins {
     }
 
     fn begin(&self, id: &str) -> Result<Arc<()>> {
-        validate_id(id)?;
+        if !supported(id) {
+            return Err(BAD_PACKAGE.into());
+        }
         let mut pending = self.pending()?;
         pending.retain(|_, token| token.strong_count() > 0);
         if let Some(token) = pending.get(id).and_then(Weak::upgrade) {
@@ -92,20 +103,10 @@ pub(crate) struct PluginInterface {
     target: String,
     pub(crate) provides: Vec<String>,
     pub(crate) uses: Vec<String>,
-    pub(crate) worker: Option<String>,
-}
-
-fn safe_resource(name: &str) -> bool {
-    let Some((stem, ext)) = name.split_once('.') else {
-        return false;
-    };
-    matches!(ext, "py" | "js" | "txt" | "html")
-        && validate_id(&stem.replace('_', "-")).is_ok()
-        && !stem.contains('-')
 }
 
 impl PluginInterface {
-    fn valid(&self, files: &BTreeMap<String, String>) -> bool {
+    fn valid(&self) -> bool {
         matches!(self.target.as_str(), "settings" | "workspace")
             && self.icon_path.starts_with(['M', 'm'])
             && self.icon_path.len() <= 2048
@@ -118,17 +119,6 @@ impl PluginInterface {
                 .iter()
                 .chain(&self.uses)
                 .all(|name| validate_id(name).is_ok())
-            && match &self.worker {
-                Some(name) => {
-                    name == "worker.py"
-                        && files.contains_key(name)
-                        && files.len() <= 32
-                        && files
-                            .iter()
-                            .all(|(name, body)| safe_resource(name) && !body.trim().is_empty())
-                }
-                None => files.is_empty(),
-            }
     }
 }
 
@@ -141,7 +131,7 @@ pub(crate) struct Package {
     version: String,
     script: String,
     style: String,
-    pub(crate) files: BTreeMap<String, String>,
+    files: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -181,7 +171,7 @@ struct Checked {
     package: Package,
 }
 
-pub(crate) fn validate_id(id: &str) -> Result<()> {
+fn validate_id(id: &str) -> Result<()> {
     if id.len() > 40
         || !id.starts_with(|c: char| c.is_ascii_lowercase())
         || !id
@@ -205,7 +195,9 @@ fn directory(app: &AppHandle) -> Result<PathBuf> {
 }
 
 fn receipt_file(dir: &Path, id: &str) -> Result<PathBuf> {
-    validate_id(id)?;
+    if !supported(id) {
+        return Err(BAD_PACKAGE.into());
+    }
     Ok(dir.join(format!("{id}.json")))
 }
 
@@ -248,10 +240,14 @@ fn entries(key: &[u8], envelope: &[u8]) -> Result<Vec<Offer>> {
             return Err(BAD_CATALOG.into());
         }
     }
-    Ok(catalog.plugins)
+    Ok(catalog
+        .plugins
+        .into_iter()
+        .filter(|offer| supported(&offer.id))
+        .collect())
 }
 
-fn verify(id: &str, key: &[u8], catalog: &[u8], bytes: &[u8]) -> Result<(Offer, Package)> {
+fn authenticated_offer(id: &str, key: &[u8], catalog: &[u8], bytes: &[u8]) -> Result<Offer> {
     let offer = entries(key, catalog)?
         .into_iter()
         .find(|e| e.id == id)
@@ -262,29 +258,34 @@ fn verify(id: &str, key: &[u8], catalog: &[u8], bytes: &[u8]) -> Result<(Offer, 
                 .into(),
         );
     }
+    Ok(offer)
+}
+
+fn verify(id: &str, key: &[u8], catalog: &[u8], bytes: &[u8]) -> Result<(Offer, Package)> {
+    let offer = authenticated_offer(id, key, catalog, bytes)?;
+    if id == "chat" && parse_version(&offer.version) < Some(MIN_CHAT_VERSION) {
+        return Err(BAD_PACKAGE.into());
+    }
+    validate_package(offer, bytes)
+}
+
+fn validate_package(offer: Offer, bytes: &[u8]) -> Result<(Offer, Package)> {
     let pkg: Package = serde_json::from_slice(bytes).map_err(|_| BAD_PACKAGE)?;
     if !matches!(pkg.api_version, 1 | 2)
-        || pkg.id != id
+        || pkg.id != offer.id
+        || !pkg.files.is_empty()
         || pkg.version != offer.version
         || pkg.script.trim().is_empty()
     {
         return Err(BAD_PACKAGE.into());
     }
     if pkg.api_version == 2 {
-        if !pkg.sidebar.as_ref().is_some_and(|ui| ui.valid(&pkg.files)) {
+        if !pkg.sidebar.as_ref().is_some_and(|ui| ui.valid()) {
             return Err(BAD_PACKAGE.into());
         }
         return Ok((offer, pkg));
     }
     if pkg.sidebar.is_some() {
-        return Err(BAD_PACKAGE.into());
-    }
-    let expected: &[&str] = if id == "autotests" { &QA_FILES } else { &[] };
-    if pkg.files.len() != expected.len()
-        || !expected
-            .iter()
-            .all(|name| pkg.files.get(*name).is_some_and(|s| !s.trim().is_empty()))
-    {
         return Err(BAD_PACKAGE.into());
     }
     Ok((offer, pkg))
@@ -307,7 +308,14 @@ fn load(file: &Path, id: &str, key: &[u8]) -> Result<Option<Checked>> {
     let receipt: Receipt = serde_json::from_slice(&raw).map_err(|_| BAD_PACKAGE)?;
     let envelope = b64(&receipt.catalog, MAX_CATALOG).ok_or(BAD_PACKAGE)?;
     let bytes = b64(&receipt.package, MAX_PACKAGE).ok_or(BAD_PACKAGE)?;
-    let (offer, package) = verify(id, key, &envelope, &bytes)?;
+    let offer = authenticated_offer(id, key, &envelope, &bytes)?;
+    // Retain the previous activation state, but never execute an obsolete chat bundle.
+    let (offer, package) = if id == "chat" && parse_version(&offer.version) < Some(MIN_CHAT_VERSION)
+    {
+        verify(id, key, BUNDLED_CATALOG, BUNDLED_CHAT)?
+    } else {
+        validate_package(offer, &bytes)?
+    };
     Ok(Some(Checked {
         info: offer.installed(receipt.enabled, package.sidebar.clone()),
         receipt,
@@ -366,9 +374,17 @@ async fn download(url: &str, limit: usize) -> Result<Vec<u8>> {
 async fn catalog_source() -> Result<Vec<u8>> {
     let response = match http_client(false, 10)?.get(CATALOG).send().await {
         Ok(response) if response.status().is_success() => response,
-        _ => return Ok(include_bytes!("../../../plugins/catalog-workspaces.signed.json").to_vec()),
+        _ => return Ok(BUNDLED_CATALOG.to_vec()),
     };
-    read_response(response, MAX_CATALOG, "Каталог плагинов GitHub").await
+    let envelope = read_response(response, MAX_CATALOG, "Каталог плагинов GitHub").await?;
+    let offers = entries(&trusted_key()?, &envelope)?;
+    if offers
+        .iter()
+        .any(|e| e.id == "chat" && parse_version(&e.version) < Some(MIN_CHAT_VERSION))
+    {
+        return Ok(BUNDLED_CATALOG.to_vec());
+    }
+    Ok(envelope)
 }
 
 #[tauri::command]
@@ -395,7 +411,7 @@ fn installed_in(dir: &Path, key: &[u8]) -> Result<Vec<Installed>> {
             continue;
         };
         if path.extension().is_none_or(|ext| ext != "json")
-            || validate_id(id).is_err()
+            || !supported(id)
             || !file.file_type().map_err(|_| STORAGE)?.is_file()
         {
             continue;
@@ -427,6 +443,9 @@ pub async fn release_install(
         .any(|e| e.id == id && e.version == version)
     {
         return Err(CHANGED.into());
+    }
+    if let Some(bytes) = bundled(&id).filter(|data| verify(&id, &key, &envelope, data).is_ok()) {
+        return finish_install(&app, &host, &id, start, &key, &envelope, bytes);
     }
     let url = format!("{TAGS}/plugin-{id}-v{version}/plugins/{id}/package.json");
     let bytes = download(&url, MAX_PACKAGE).await?;
@@ -485,7 +504,6 @@ fn finish_install(
         bytes,
     )?;
     pending.remove(id);
-    crate::plugin_worker::stop(app, id);
     Ok(result)
 }
 
@@ -504,9 +522,6 @@ pub fn release_enable(
         enabled,
     )?;
     pending.remove(&id);
-    if !enabled {
-        crate::plugin_worker::stop(&app, &id);
-    }
     Ok(info)
 }
 
@@ -515,7 +530,6 @@ pub fn release_remove(app: AppHandle, host: State<'_, ReleasePlugins>, id: Strin
     let mut pending = host.pending()?;
     remove_receipt(&directory(&app)?, &id)?;
     pending.remove(&id);
-    crate::plugin_worker::stop(&app, &id);
     Ok(())
 }
 
@@ -529,7 +543,7 @@ fn remove_receipt(dir: &Path, id: &str) -> Result<()> {
 
 fn asset_route(path: &str) -> Option<(&str, &str)> {
     let (id, asset) = path.strip_prefix('/')?.split_once('/')?;
-    (validate_id(id).is_ok() && matches!(asset, "index.html" | "plugin.js" | "plugin.css"))
+    (supported(id) && matches!(asset, "index.html" | "plugin.js" | "plugin.css"))
         .then_some((id, asset))
 }
 
@@ -560,7 +574,7 @@ pub fn release_asset(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec
         return response.status(500).body(Vec::new()).unwrap();
     }
     let nonce = STANDARD.encode(random);
-    let csp = format!("default-src 'none'; script-src {}; style-src {} 'nonce-{nonce}'; img-src blob:; media-src blob:; form-action 'none'; base-uri 'none'; frame-ancestors http://tauri.localhost https://tauri.localhost tauri://localhost; sandbox allow-scripts allow-forms", sources("plugin.js"), sources("plugin.css"));
+    let csp = format!("default-src 'none'; script-src {}; style-src {} 'nonce-{nonce}'; img-src blob:; form-action 'none'; base-uri 'none'; frame-ancestors http://tauri.localhost https://tauri.localhost tauri://localhost; sandbox allow-scripts allow-forms", sources("plugin.js"), sources("plugin.css"));
     let (kind, body) = match name {
         "plugin.js" => ("text/javascript; charset=utf-8", pkg.script),
         "plugin.css" => ("text/css; charset=utf-8", pkg.style),

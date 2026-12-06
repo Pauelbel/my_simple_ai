@@ -5,7 +5,7 @@ const read = (file) => readFile(new URL('../apps/' + file, import.meta.url), 'ut
 
 test('desktop shell has no optional native commands, entrypoints or bundled resources', async () => {
   const native = await read('src-tauri/src/lib.rs')
-  assert.doesNotMatch(native, /qa_workspace|chat::|browser::|screenshots::|video::|skills::|save_app_data/)
+  assert.doesNotMatch(native, /release_qa_|release_worker_|qa_workspace|chat::|browser::|screenshots::|video::|skills::|save_app_data/)
   const windows = JSON.parse(await read('src-tauri/tauri.windows.conf.json'))
   assert.deepEqual(Object.keys(windows.bundle.resources ?? {}), [])
   assert.doesNotMatch(await read('src/main.ts'), /RecordingControls|ScreenshotSelection/)

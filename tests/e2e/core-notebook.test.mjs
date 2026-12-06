@@ -136,56 +136,6 @@ test('pins belong to their own folders or notes and only pinned rows show a push
   assert.equal(await page.locator('.pin-indicator').count(), 0)
 })
 
-test('a plugin registers its own sidebar button and settings tab and remembers preferences after reconnecting', async t => {
-  const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
-  t.after(() => page.close())
-  await page.goto(origin)
-  await page.getByRole('button', { name: 'Настройки', exact: true }).click()
-  const rail = page.getByRole('navigation', { name: 'Разделы приложения' })
-  const tabs = page.getByRole('navigation', { name: 'Разделы настроек' })
-  const shortcut = rail.getByRole('button', { name: 'Тестовый модуль', exact: true })
-  const pluginTab = tabs.getByRole('button', { name: 'Тестовый модуль', exact: true })
-  const plugins = tabs.getByRole('button', { name: 'Плагины', exact: true })
-  await plugins.click()
-  await page.getByText('Подключение из файла', { exact: true }).click()
-  const file = {
-    name: 'demo.msa-module.json', mimeType: 'application/json',
-    buffer: Buffer.from(JSON.stringify({
-      schemaVersion: 1, id: 'demo', label: 'Тестовый модуль', description: 'Пробный пакет',
-      setting: { label: 'Показывать подсказку', default: true },
-    })),
-  }
-  const install = async () => {
-    await page.locator('input[type=file]').setInputFiles(file)
-    await page.getByRole('button', { name: 'Подключить модуль' }).waitFor()
-    assert.equal(await page.getByRole('button', { name: 'Тестовый модуль', exact: true }).count(), 0)
-    await page.getByRole('button', { name: 'Подключить модуль' }).click()
-    await pluginTab.waitFor()
-    assert.equal(await shortcut.count(), 1)
-    await shortcut.focus()
-    await shortcut.press('Enter')
-    await page.getByRole('heading', { name: 'Тестовый модуль', level: 1 }).waitFor()
-    assert.equal(await shortcut.getAttribute('aria-current'), 'page')
-    assert.equal(await tabs.count(), 0)
-  }
-  await install()
-  const option = page.getByRole('checkbox', { name: 'Показывать подсказку' })
-  assert.equal(await option.isChecked(), true)
-  await option.uncheck()
-  await page.reload()
-  await page.getByRole('button', { name: 'Настройки', exact: true }).click()
-  await pluginTab.click()
-  assert.equal(await option.isChecked(), false)
-  await plugins.click()
-  await page.getByRole('button', { name: 'Отключить', exact: true }).click()
-  assert.equal(await page.getByRole('button', { name: 'Тестовый модуль', exact: true }).count(), 0)
-  await page.getByText('Подключение из файла', { exact: true }).click()
-  await install()
-  assert.equal(await option.isChecked(), false)
-  await page.getByRole('navigation', { name: 'Разделы приложения' }).getByRole('button', { name: 'Заметки', exact: true }).click()
-  await page.getByRole('button', { name: 'Новая заметка' }).waitFor()
-})
-
 test('three settings tabs separate storage, appearance and plugins in both themes', async t => {
   const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
   t.after(() => page.close())
@@ -217,79 +167,21 @@ test('three settings tabs separate storage, appearance and plugins in both theme
   assert.match(await page.locator('.app-frame').getAttribute('class'), /light/)
 })
 
-test('repository catalog installs and updates on demand, while offline keeps installed settings', async t => {
+test('old local modules cannot restore removed navigation items', async t => {
   const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
   t.after(() => page.close())
-  let version = '1.0.0'
-  let offline = false
-  await page.route('https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/heads/master/plugins/catalog.json', route =>
-    offline ? route.abort('internetdisconnected') : route.fulfill({
-      headers: { 'access-control-allow-origin': '*' },
-      json: { schemaVersion: 1, plugins: [{ version, manifest: {
-        schemaVersion: 1, id: 'release-demo', label: 'Проверочный плагин', description: 'Пакет из каталога',
-        setting: { label: 'Включить подсказки', default: true },
-      } }] },
-    }))
+  await page.addInitScript(() => {
+    localStorage.setItem('my-simple-ai.module-registry.v1', JSON.stringify([{
+      installed: true, value:true, version:'0.1.0', manifest:{
+        schemaVersion:1, id:'autotests-preview', label:'Автотесты', description:'Сохранённый модуль',
+        setting:{label:'Пример', default:true}
+      }
+    }]))
+  })
   await page.goto(origin)
   await page.getByRole('button', { name: 'Настройки', exact: true }).click()
-  const nav = page.getByRole('navigation', { name: 'Разделы настроек' })
-  await nav.getByRole('button', { name: 'Плагины' }).click()
-  await page.getByText('Пакет из каталога', { exact: true }).waitFor()
-  await page.getByRole('button', { name: 'Подключить', exact: true }).click()
-  await nav.getByRole('button', { name: 'Проверочный плагин' }).click()
-  const option = page.getByRole('checkbox', { name: 'Включить подсказки' })
-  await option.uncheck()
-  version = '1.1.0'
-  await nav.getByRole('button', { name: 'Плагины' }).click()
-  await page.getByRole('button', { name: 'Проверить обновления плагинов' }).click()
-  await page.getByRole('button', { name: 'Обновить до 1.1.0' }).waitFor()
-  await page.getByRole('navigation', { name: 'Разделы приложения' }).getByRole('button', { name: 'Заметки' }).click()
-  await page.getByText('Доступны обновления', { exact: true }).click()
-  await page.getByRole('button', { name: 'Плагины · 1' }).click()
-  await page.getByRole('button', { name: 'Обновить до 1.1.0' }).click()
-  assert.equal(await page.getByText('Доступны обновления', { exact: true }).count(), 0)
-  offline = true
-  await page.reload()
-  await page.getByRole('button', { name: 'Настройки', exact: true }).click()
-  await nav.getByRole('button', { name: 'Плагины' }).click()
-  await page.getByText('Не удалось загрузить каталог с GitHub.', { exact: false }).waitFor()
-  await nav.getByRole('button', { name: 'Проверочный плагин' }).click()
-  assert.equal(await option.isChecked(), false)
-})
-test('full plugin removal requires confirmation and leaves no previous settings', async t => {
-  const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
-  t.after(() => page.close())
-  await page.route('https://raw.githubusercontent.com/**', route => route.abort('internetdisconnected'))
-  await page.goto(origin)
-  await page.getByRole('button', { name: 'Настройки' }).click()
-  const nav = page.getByRole('navigation', { name: 'Разделы настроек' })
-  const plugins = nav.getByRole('button', { name: 'Плагины', exact: true })
-  const plugin = nav.getByRole('button', { name: 'Тестовый модуль', exact: true })
-  const preference = page.getByRole('checkbox', { name: 'Тестовая настройка' })
-  await plugins.click()
-  await page.getByRole('button', { name: 'Подключить', exact: true }).click()
-  await plugin.click()
-  await preference.uncheck()
-  await plugins.click()
-  const dialog = page.getByRole('dialog', { name: 'Удалить плагин полностью?' })
-  await page.getByRole('button', { name: 'Удалить полностью' }).click()
-  await dialog.getByRole('button', { name: 'Отмена' }).click()
-  assert.equal(await plugin.count(), 1)
-  await page.getByRole('button', { name: 'Отключить', exact: true }).click()
-  assert.equal(await plugin.count(), 0)
-  await page.getByRole('button', { name: 'Подключить снова' }).click()
-  await plugin.click()
-  assert.equal(await preference.isChecked(), false)
-  await plugins.click()
-  await page.getByRole('button', { name: 'Отключить', exact: true }).click()
-  await page.getByRole('button', { name: 'Удалить полностью' }).click()
-  await dialog.getByRole('button', { name: 'Удалить', exact: true }).click()
-  await dialog.waitFor({ state: 'hidden' })
-  assert.equal(await page.evaluate(() => localStorage.getItem('my-simple-ai.module-registry.v1')), '[]')
-  await page.reload()
-  await page.getByRole('button', { name: 'Настройки' }).click()
-  await plugins.click()
-  await page.getByRole('button', { name: 'Подключить', exact: true }).click()
-  await plugin.click()
-  assert.equal(await preference.isChecked(), true)
+  await page.getByRole('button', { name: 'Плагины', exact: true }).click()
+  await page.getByRole('heading', { name: 'Каталог плагинов' }).waitFor()
+  assert.equal(await page.getByText(/Автотесты|Тестовый модуль/).count(), 0)
+  assert.ok(await page.evaluate(() => localStorage.getItem('my-simple-ai.module-registry.v1').includes('autotests-preview')))
 })

@@ -24,5 +24,5 @@ if (process.argv[2] === '--create-key') {
   }
   const payload = Buffer.from(JSON.stringify({ schemaVersion: 3, plugins }))
   const signature = sign(null, Buffer.concat([Buffer.from('my-simple-ai:plugin-catalog:v3\0'), payload]), key)
-  await writeFile(new URL('catalog-workspaces.signed.json', dir), JSON.stringify({ payload: payload.toString('base64'), signature: signature.toString('base64') }) + '\n')
+  await writeFile(new URL('catalog-desktop.signed.json', dir), JSON.stringify({ payload: payload.toString('base64'), signature: signature.toString('base64') }) + '\n')
 }

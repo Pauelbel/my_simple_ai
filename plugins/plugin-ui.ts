@@ -48,7 +48,7 @@ export function start(id: string, mount: (ui: PluginUI) => void) {
         const timer = setTimeout(() => {
           pending.delete(seq)
           reject(Error('Приложение не ответило. Открой вкладку плагина снова.'))
-        }, action.startsWith('qa') ? 300_000 : 90_000)
+        }, action === 'model-reply' ? 125_000 : 90_000)
         pending.set(seq, (ok, value) => {
           clearTimeout(timer)
           if (ok) resolve(value as T)

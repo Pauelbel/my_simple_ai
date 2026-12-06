@@ -1,10 +1,9 @@
 <script lang="ts">
-  import { tick } from 'svelte'
   import DeleteDialog from './DeleteDialog.svelte'
   import { isPluginId } from './release-plugins'
-  import { decodeModule, maxModuleSize, pluginUpdates, type CatalogPlugin, type InstalledModule, type ModulePackage } from './module-settings'
+  import { pluginUpdates, type CatalogPlugin, type InstalledModule } from './module-settings'
 
-  let { modules, catalog, catalogStatus, checking, disabled, onInstall, onDisconnect, onDelete, onApply, onRefresh, onReconnect, onPackageFile }: {
+  let { modules, catalog, catalogStatus, checking, disabled, onDisconnect, onDelete, onApply, onRefresh, onReconnect, onPackageFile }: {
     modules: readonly InstalledModule[]
     catalog: readonly CatalogPlugin[]
     catalogStatus: string
@@ -13,15 +12,12 @@
     onApply: (plugin: CatalogPlugin) => void | Promise<void>
     onReconnect: (entry: InstalledModule) => void | Promise<void>
     onRefresh: () => void
-    onInstall: (manifest: ModulePackage) => void
     onPackageFile?: (source: string) => Promise<void>
     onDisconnect: (id: string) => void | Promise<void>
     onDelete: (id: string) => void | Promise<void>
   } = $props()
 
-  let input: HTMLInputElement
-  let installButton: HTMLButtonElement
-  let candidate = $state<ModulePackage>()
+  let input = $state<HTMLInputElement>()!
   let packageFile = $state<{source: string; label: string}>()
   let error = $state('')
   let reading = $state(false)
@@ -66,37 +62,20 @@
     field.value = ''
     if (!file || reading) return
     reading = true
-    candidate = undefined
     packageFile = undefined
     error = ''
     try {
-      if (file.size > (onPackageFile ? 2 * 1024 * 1024 : maxModuleSize)) throw new Error('Превышен допустимый размер файла плагина.')
+      if (file.size > 2 * 1024 * 1024) throw new Error('Превышен допустимый размер файла плагина.')
       const source = await file.text()
-      if (onPackageFile) {
-        let header
-        try { header = JSON.parse(source) } catch { throw Error('Файл не является корректным JSON.') }
-        if ([1, 2].includes(header?.apiVersion) && isPluginId(header.id)) {
-          packageFile = { source, label: header.id }
-          return
-        }
+      let header
+      try { header = JSON.parse(source) } catch { throw Error('Файл не является корректным JSON.') }
+      if (![1, 2].includes(header?.apiVersion) || !isPluginId(header.id)) {
+        throw Error('Выберите подписанный пакет чата, моделей или памяти.')
       }
-      candidate = decodeModule(source)
+      packageFile = { source, label: header.id }
     } catch (reason) {
       error = reason instanceof Error ? reason.message : String(reason)
     } finally { reading = false }
-  }
-
-  async function install() {
-    if (!candidate || busy) return
-    try {
-      onInstall(candidate)
-      candidate = undefined
-      error = ''
-      await tick()
-      installButton?.focus()
-    } catch (reason) {
-      error = reason instanceof Error ? reason.message : String(reason)
-    }
   }
 
   function apply(plugin: CatalogPlugin) { return runAction(() => onApply(plugin)) }
@@ -161,30 +140,25 @@
   {/if}
   <DeleteDialog bind:this={deleteDialog} heading="Удалить плагин полностью?" onDelete={confirmDeletion} />
 
-  <details class="settings-card modules-card">
-    <summary>Подключение из файла</summary>
-    <input hidden type="file" accept=".json,application/json" bind:this={input} onchange={inspect} />
-    <button type="button" class="button" bind:this={installButton} disabled={busy || reading}
-      onclick={() => input.click()}>Выбрать файл модуля</button>
-    {#if onPackageFile}<p>Выберите скачанный package.json. При подключении приложение проверит подпись каталога и контрольную сумму файла.</p>{/if}
-    {#if packageFile}
-      <p>Выбран пакет <strong>{packageFile.label}</strong>.</p>
-      <div class="module-actions">
-        <button type="button" class="button primary" disabled={busy} onclick={() => runAction(async () => {
-          if (packageFile && onPackageFile) await onPackageFile(packageFile.source)
-          packageFile = undefined
-        })}>Проверить и подключить</button>
-        <button type="button" class="button" disabled={busy} onclick={() => packageFile = undefined}>Отмена</button>
-      </div>
-    {/if}
-    {#if candidate}
-      <p><strong>{candidate.label}</strong> · {candidate.description}</p>
-      <div class="module-actions">
-        <button type="button" class="button primary" disabled={busy} onclick={install}>Подключить модуль</button>
-        <button type="button" class="button" onclick={() => candidate = undefined}>Отмена</button>
-      </div>
-    {/if}
-  </details>
+  {#if onPackageFile}
+    <details class="settings-card modules-card">
+      <summary>Подключение из файла</summary>
+      <input hidden type="file" accept=".json,application/json" bind:this={input} onchange={inspect} />
+      <button type="button" class="button" disabled={busy || reading}
+        onclick={() => input.click()}>Выбрать файл модуля</button>
+      <p>Выберите скачанный package.json. При подключении приложение проверит подпись каталога и контрольную сумму файла.</p>
+      {#if packageFile}
+        <p>Выбран пакет <strong>{packageFile.label}</strong>.</p>
+        <div class="module-actions">
+          <button type="button" class="button primary" disabled={busy} onclick={() => runAction(async () => {
+            if (packageFile && onPackageFile) await onPackageFile(packageFile.source)
+            packageFile = undefined
+          })}>Проверить и подключить</button>
+          <button type="button" class="button" disabled={busy} onclick={() => packageFile = undefined}>Отмена</button>
+        </div>
+      {/if}
+    </details>
+  {/if}
 </div>
 
 <style>

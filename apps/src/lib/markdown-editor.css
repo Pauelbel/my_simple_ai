@@ -120,13 +120,13 @@
 }
 
 :is(.editor-shell .milkdown .ProseMirror, .message-markdown) strong { font-weight: 700; color: var(--note-heading); }
-:is(.editor-shell .milkdown .ProseMirror, .message-markdown) :is(a[href], a[href]:visited, .markdown-link) {
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) :is(a[href], a[href]:visited) {
   color: var(--note-link);
   text-underline-offset: .2em;
   text-decoration-thickness: .065em;
   overflow-wrap: anywhere;
 }
-:is(.editor-shell .milkdown .ProseMirror, .message-markdown) :is(a[href], .markdown-link):hover { color: var(--note-link-hover); }
+:is(.editor-shell .milkdown .ProseMirror, .message-markdown) a[href]:hover { color: var(--note-link-hover); }
 
 :is(.editor-shell .milkdown .ProseMirror, .message-markdown) :not(pre) > code {
   display: inline;
@@ -467,16 +467,6 @@
 .chat-content .transcript .message-markdown > :last-child { margin-bottom: 0; }
 .message-markdown :is(ul, ol) { padding-inline-start: 1.6em; }
 .message-markdown hr { border: 0; height: 1px; }
-.message-markdown .markdown-link {
-  display: inline;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  font: inherit;
-  text-decoration-line: underline;
-  text-align: start;
-  cursor: pointer;
-}
 .message-markdown .markdown-code {
   max-width: 100%;
   overflow-x: auto;
@@ -496,7 +486,7 @@
   min-width: calc(12ch + 22px);
   border: 1px solid var(--note-rule);
 }
-.message-markdown :is(.markdown-code, .markdown-table, .markdown-link):focus-visible {
+.message-markdown :is(.markdown-code, .markdown-table):focus-visible {
   outline: 2px solid var(--note-link);
   outline-offset: -2px;
 }

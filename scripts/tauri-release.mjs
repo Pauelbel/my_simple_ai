@@ -13,7 +13,7 @@ const formats = {
 }
 
 function assetName(platform) {
-  return `My-Simple-AI_${version}_${platform}${formats[platform].suffix}`
+  return `Simple-Harness_${version}_${platform}${formats[platform].suffix}`
 }
 
 function signatureText(text) {

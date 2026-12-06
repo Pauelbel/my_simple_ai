@@ -28,7 +28,7 @@ const notes = await mkdtemp(join(tmpdir(), 'msa-package-notes-'))
 const prefs = join(process.env.APPDATA, id)
 const cfg = {
   identifier: id, build: { frontendDist: './target/models-rc/release-ui' },
-  app: { windows: [{ label: 'main', title: 'My Simple AI plugin verification', visible: !!audit, width: 900, height: 600, minWidth: 900, minHeight: 600 }] }
+  app: { windows: [{ label: 'main', title: 'Simple Harness plugin verification', visible: !!audit, width: 900, height: 600, minWidth: 900, minHeight: 600 }] }
 }
 function build(bin, args, extra) {
   const result = spawnSync(bin, args, { cwd: apps, windowsHide: true, stdio: 'inherit', env: { ...process.env, ...extra } })

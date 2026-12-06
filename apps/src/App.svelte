@@ -958,7 +958,7 @@
   </svg>
 {/snippet}
 
-<svelte:head><title>My Simple AI</title></svelte:head>
+<svelte:head><title>Simple Harness</title></svelte:head>
 
 <div class:light={!dark} class="app-frame" data-interface-font={interfaceFont} style:font-family={(findInterfaceFont(interfaceFont) ?? interfaceFonts[0]).family}>
   <aside class="rail" aria-label="Основное меню" inert={updating}>

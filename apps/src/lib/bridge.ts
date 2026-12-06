@@ -59,7 +59,7 @@ export async function listLibrary(): Promise<Library> {
 }
 
 export function getNotesRoot(): Promise<string> {
-  return isTauri() ? invoke('get_notes_root') : Promise.resolve('Документы/My Simple AI/notes')
+  return isTauri() ? invoke('get_notes_root') : Promise.resolve('Документы/Simple Harness/notes')
 }
 
 export function pickNotesRoot(): Promise<string | null> {

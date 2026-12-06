@@ -24,6 +24,14 @@ test('offline notebook creates, searches and opens a note at 900px', async t => 
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
   await page.goto(origin)
+  assert.equal(await page.title(), 'Simple Harness')
+  const icon = await page.locator('link[rel="icon"]').evaluate(async link => {
+    const image = new Image()
+    image.src = link.href
+    await image.decode()
+    return [image.naturalWidth, image.naturalHeight]
+  })
+  assert.deepEqual(icon, [512, 512])
   await page.getByRole('button', { name: 'Новая заметка' }).click()
   await page.getByRole('textbox', { name: 'Имя заметки' }).fill('Проверка ядра')
   await page.getByRole('textbox', { name: 'Имя заметки' }).press('Enter')

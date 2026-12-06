@@ -27,7 +27,7 @@ const key = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url').toSt
 const config = {
   identifier,
   build: { frontendDist: './target/models-rc/frontend' },
-  app: { windows: [{ label: 'main', title: 'My Simple AI Models Candidate', visible: false, width: 900, height: 600, minWidth: 900, minHeight: 600 }] },
+  app: { windows: [{ label: 'main', title: 'Simple Harness Models Candidate', visible: false, width: 900, height: 600, minWidth: 900, minHeight: 600 }] },
 }
 function build(binary, args, extra) {
   const result = spawnSync(binary, args, { cwd: apps, env: { ...process.env, ...extra }, windowsHide: true, stdio: 'inherit' })

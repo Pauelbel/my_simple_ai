@@ -2,7 +2,7 @@
 param([Parameter(Mandatory)][string]$Installer)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:RUNNER_OS -ne 'Windows' -or $env:RELEASE_TAG -notin 'v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.3.0') {
+    $env:RUNNER_OS -ne 'Windows' -or $env:RELEASE_TAG -notin 'v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.3.0', 'v1.3.1') {
     throw 'This installation test requires the disposable GitHub-hosted Windows release runner.'
 }
 $candidate = (Resolve-Path -LiteralPath $Installer).Path
@@ -43,15 +43,35 @@ function Initialize-WebView {
 }
 
 function Install-Version([string]$Setup, [string]$Expected) {
-    # NSIS requires /D to be the last argument, with no quotes around the path.
-    $process = Start-Process -FilePath $Setup -ArgumentList "/S /D=$destination" -PassThru -WindowStyle Hidden
+    # The renamed updater must rediscover the existing, non-default install path without /D.
+    $renamed = $Expected -eq '1.3.1'
+    $product = if ($renamed) { 'Simple Harness' } else { 'My Simple AI' }
+    $options = if ($renamed) { '/S /UPDATE' } else { "/S /D=$destination" }
+    $process = Start-Process -FilePath $Setup -ArgumentList $options -PassThru -WindowStyle Hidden
     if (-not $process.WaitForExit(120000)) { $process.Kill($true); throw "Installer timed out: $Expected" }
     if ($process.ExitCode -ne 0) { throw "Installer $Expected failed with exit code $($process.ExitCode)" }
     $apps = @(Get-ChildItem -LiteralPath $destination -File -Filter '*.exe' | Where-Object {
-        $_.Name -notmatch '^uninstall' -and $_.VersionInfo.ProductName -eq 'My Simple AI' -and
+        $_.Name -notmatch '^uninstall' -and $_.VersionInfo.ProductName -eq $product -and
         $_.VersionInfo.ProductVersion -eq $Expected
     })
-    if ($apps.Count -ne 1) { throw "Expected one installed My Simple AI $Expected under $destination." }
+    if ($apps.Count -ne 1) { throw "Expected one installed $product $Expected under $destination." }
+    if ($renamed) {
+        $uninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+        if ((Test-Path -LiteralPath "$uninstall\My Simple AI") -or
+            (Get-ItemPropertyValue -LiteralPath "$uninstall\Simple Harness" -Name DisplayVersion) -ne $Expected) {
+            throw 'The renamed app must have one current uninstall entry.'
+        }
+        $shell = New-Object -ComObject WScript.Shell
+        foreach ($folder in 'DesktopDirectory', 'Programs') {
+            $dir = [Environment]::GetFolderPath($folder)
+            $shortcut = Join-Path $dir 'Simple Harness.lnk'
+            if ((Test-Path -LiteralPath (Join-Path $dir 'My Simple AI.lnk')) -or
+                !(Test-Path -LiteralPath $shortcut) -or $shell.CreateShortcut($shortcut).TargetPath -ne $apps[0].FullName) {
+                throw "Shortcut migration failed in $folder."
+            }
+        }
+        Write-Host 'Verified the Simple Harness product name, uninstall entry, desktop and Start menu shortcuts.'
+    }
     return $apps[0].FullName
 }
 
@@ -112,11 +132,11 @@ function Assert-NoteOpens([string]$Exe, [string]$Expected) {
         } until ($cdp -or [DateTime]::UtcNow -gt $deadline)
         if (-not $cdp) {
             Assert-AccessibleNote $app
-            if ($Expected -in '1.1.1', '1.2.0', '1.3.0') {
+            if ($Expected -in '1.1.1', '1.2.0', '1.3.0', '1.3.1') {
                 $required = switch ($Expected) {
                     '1.1.1' { 'Модели', 'Чат и навыки', 'Память', 'Автотесты' }
                     '1.2.0' { 'Чат и навыки', 'Автотесты' }
-                    '1.3.0' { 'Чат' }
+                    default { 'Чат' }
                 }
                 $root = [System.Windows.Automation.AutomationElement]::RootElement
                 $scope = [System.Windows.Automation.TreeScope]
@@ -132,8 +152,8 @@ function Assert-NoteOpens([string]$Exe, [string]$Expected) {
                     if ($missing.Count -eq 0) { break }
                     Start-Sleep -Milliseconds 250
                 } while ([DateTime]::UtcNow -lt $deadline)
-                if ($Expected -in '1.2.0', '1.3.0' -and ('Модели' -in $names -or 'Память' -in $names)) { throw 'Settings-only plugins must stay in Settings.' }
-                if ($Expected -eq '1.3.0' -and ('Автотесты' -in $names -or 'Чат и навыки' -in $names)) { throw 'Obsolete workspaces survived the upgrade.' }
+                if ($Expected -ne '1.1.1' -and ('Модели' -in $names -or 'Память' -in $names)) { throw 'Settings-only plugins must stay in Settings.' }
+                if ($Expected -in '1.3.0', '1.3.1' -and ('Автотесты' -in $names -or 'Чат и навыки' -in $names)) { throw 'Obsolete workspaces survived the upgrade.' }
                 if ($missing.Count) { throw "Missing plugin buttons in the upgraded notebook: $missing" }
             }
             Write-Host "Installed $Expected displayed the note title and Markdown body through UI Automation."
@@ -158,7 +178,8 @@ const [port, title, content, version, target] = process.argv.slice(2)
       const rail = page.getByRole('navigation', {name: 'Разделы приложения'})
       await page.getByRole('button', {name: 'Настройки', exact: true}).click()
       await nav.getByRole('button', {name: 'Плагины', exact: true}).click()
-      const plugins = version === '1.3.0' ? ['Модели', 'Чат', 'Память'] : ['Модели', 'Чат и навыки', 'Память', 'Автотесты']
+      const compact = ['1.3.0', '1.3.1'].includes(version)
+      const plugins = compact ? ['Модели', 'Чат', 'Память'] : ['Модели', 'Чат и навыки', 'Память', 'Автотесты']
       for (const name of plugins) {
         const row = page.locator('.plugin-row').filter({has: page.getByText(name, {exact:true})})
         if (version === '1.1.1' || (version === '1.2.0' && ['Чат и навыки', 'Автотесты'].includes(name)) || name === 'Чат') {
@@ -168,7 +189,7 @@ const [port, title, content, version, target] = process.argv.slice(2)
         }
         await nav.getByRole('button', {name, exact:true}).waitFor({timeout:45000})
       }
-      if (version === '1.3.0') {
+      if (compact) {
         const obsolete = {name: /^(Автотесты|Чат и навыки)$/}
         if (await rail.getByRole('button', obsolete).count() || await nav.getByRole('button', obsolete).count()) {
           throw Error('Obsolete plugins survived the upgrade.')
@@ -189,8 +210,9 @@ const [port, title, content, version, target] = process.argv.slice(2)
 }
 
 $newVersion = $env:RELEASE_TAG.Substring(1)
-$oldVersion = @{ '1.3.0' = '1.2.0'; '1.2.0' = '1.1.1'; '1.1.1' = '1.1.0'; '1.1.0' = '1.0.0' }[$newVersion]
+$oldVersion = @{ '1.3.1' = '1.3.0'; '1.3.0' = '1.2.0'; '1.2.0' = '1.1.1'; '1.1.1' = '1.1.0'; '1.1.0' = '1.0.0' }[$newVersion]
 $baselineHashes = @{
+    '1.3.0' = '8ada241e490e4369b8415e2be105176c7aaeadecb1c3a07d61a81ee5482b3e7c'
     '1.2.0' = '09dbcb43e97a00c8bf9e6dfc5890369b319a11d5c3e93edf4a8add918afae910'
     '1.1.1' = '8c802cba193e0374f9ed9016328cb75f829e8c47a0096a7b4d5cb24b00736a5f'
     '1.1.0' = 'a3d8196d9a869ab6ca675d8fdad57164ce43df23c2f4bc81f14c896659764a5a'
@@ -209,12 +231,18 @@ $note = Join-Path $notes 'upgrade.md'
 $settings = Join-Path $prefs 'notes-root.json'
 [IO.File]::WriteAllText($note, "# $title`n`n$content`n")
 [IO.File]::WriteAllText($settings, (ConvertTo-Json -InputObject $notes -Compress))
-if ($oldVersion -in '1.1.0', '1.1.1', '1.2.0') {
+if ($oldVersion -in '1.1.0', '1.1.1', '1.2.0', '1.3.0') {
     # Recreate receipts using the signed catalog that matches the previous release assets.
     $receiptDir = New-Item -ItemType Directory -Path (Join-Path $local 'plugins/packages-v3') -Force
-    $fixture = if ($oldVersion -eq '1.2.0') { 'catalog-workspaces.signed.json' } else { 'catalog-v3.signed.json' }
-    $catalog = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path "../tests/$fixture")))
-    foreach ($id in 'models', 'chat', 'memory', 'autotests') {
+    $fixture = switch ($oldVersion) {
+        '1.3.0' { '../plugins/catalog-desktop.signed.json' }
+        '1.2.0' { '../tests/catalog-workspaces.signed.json' }
+        default { '../tests/catalog-v3.signed.json' }
+    }
+    $catalog = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path $fixture)))
+    $ids = @('models', 'chat', 'memory')
+    if ($oldVersion -ne '1.3.0') { $ids += 'autotests' }
+    foreach ($id in $ids) {
         $oldPackage = Join-Path $work.FullName "$id.json"
         Invoke-WebRequest -Uri "https://github.com/Pauelbel/simple_harness/releases/download/v$oldVersion/msa-$id.json" -OutFile $oldPackage -MaximumRetryCount 3
         $package = [Convert]::ToBase64String([IO.File]::ReadAllBytes($oldPackage))

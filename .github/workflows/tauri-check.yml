@@ -76,7 +76,7 @@ jobs:
           npm run tauri -- build --ci --target "$TARGET" --config "$RUNNER_TEMP/tauri-release.json" -- --locked
       - run: node ../scripts/tauri-release.mjs stage
       - name: Check out the installer verification for this workflow revision
-        if: env.RELEASE_TAG == 'v1.1.0' || env.RELEASE_TAG == 'v1.1.1' || env.RELEASE_TAG == 'v1.2.0' || env.RELEASE_TAG == 'v1.3.0'
+        if: contains(fromJSON('["v1.1.0","v1.1.1","v1.2.0","v1.3.0","v1.3.1"]'), env.RELEASE_TAG)
         uses: actions/checkout@v4
         with:
           ref: ${{ github.workflow_sha }}
@@ -85,9 +85,12 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Verify the signed installer upgrades the previous release
-        if: env.RELEASE_TAG == 'v1.1.0' || env.RELEASE_TAG == 'v1.1.1' || env.RELEASE_TAG == 'v1.2.0' || env.RELEASE_TAG == 'v1.3.0'
+        if: contains(fromJSON('["v1.1.0","v1.1.1","v1.2.0","v1.3.0","v1.3.1"]'), env.RELEASE_TAG)
         shell: pwsh
-        run: ../release-verification/tests/installer-upgrade.ps1 -Installer "./release-packages/My-Simple-AI_$($env:RELEASE_TAG.Substring(1))_windows-x86_64-setup.exe"
+        run: |
+          $setup = @(Get-ChildItem ./release-packages -File -Filter "*_$($env:RELEASE_TAG.Substring(1))_windows-x86_64-setup.exe")
+          if ($setup.Count -ne 1) { throw 'Expected exactly one staged Windows installer.' }
+          ../release-verification/tests/installer-upgrade.ps1 -Installer $setup[0].FullName
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.PLATFORM }}
@@ -123,7 +126,7 @@ jobs:
           for (const [platform, update] of Object.entries(manifest.platforms)) {
             const url = new URL(update.url)
             const original = url.pathname.split('/').at(-1)
-            const stable = original.replace(/^My-Simple-AI_\d+\.\d+\.\d+_/, 'My-Simple-AI_')
+            const stable = original.replace(/^(Simple-Harness|My-Simple-AI)_\d+\.\d+\.\d+_/, '$1_')
             if (stable !== original) {
               const folder = 'release-packages/' + platform + '/'
               await rename(folder + original, folder + stable)
@@ -146,8 +149,14 @@ jobs:
           for id in models chat memory; do
             cp "plugins/$id/package.json" "release-packages/msa-$id.json"
           done
-          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft "${notes[@]}" \
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Simple Harness ${RELEASE_TAG#v}" "${notes[@]}" \
             release-packages/windows-x86_64/* release-packages/latest.json release-packages/msa-*.json
+          # Keep published /latest/download links from previous READMEs working.
+          if [[ -f release-packages/windows-x86_64/Simple-Harness_windows-x86_64-setup.exe ]]; then
+            legacy=My-Simple-AI_windows-x86_64-setup.exe
+            cp release-packages/windows-x86_64/Simple-Harness_windows-x86_64-setup.exe "$legacy"
+            gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "$legacy#Simple Harness — копия для прежней ссылки"
+          fi
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
   publish_registry:
@@ -166,7 +175,8 @@ jobs:
         run: |
           mkdir registry-assets
           cd registry-assets
-          windows=My-Simple-AI_windows-x86_64-setup.exe
+          windows=Simple-Harness_windows-x86_64-setup.exe
+          case "$RELEASE_TAG" in v1.1.0|v1.1.1|v1.2.0|v1.3.0) windows=My-Simple-AI_windows-x86_64-setup.exe ;; esac
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern "$windows" --pattern "$windows.sig" --pattern latest.json
           printf '%s' "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin

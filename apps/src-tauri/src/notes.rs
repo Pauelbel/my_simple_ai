@@ -613,6 +613,15 @@ pub(super) fn save_note(
     Ok(())
 }
 
+fn default_library(documents: &Path) -> io::Result<PathBuf> {
+    // Older installations can use the default directory without a saved preference.
+    let previous = documents.join("My Simple AI").join("notes");
+    if previous.try_exists()? {
+        return Ok(previous);
+    }
+    Ok(documents.join("Simple Harness").join("notes"))
+}
+
 pub(super) fn initialize(app: &tauri::AppHandle) -> tauri::Result<AppState> {
     let root = if let Some(saved) = stored_notes_root(&notes_settings_file(app)?) {
         saved
@@ -621,12 +630,11 @@ pub(super) fn initialize(app: &tauri::AppHandle) -> tauri::Result<AppState> {
         fs::create_dir_all(&preview)?;
         preview
     } else {
-        let default = app
+        let documents = app
             .path()
             .document_dir()
-            .or_else(|_| app.path().home_dir().map(|home| home.join("Documents")))?
-            .join("My Simple AI")
-            .join("notes");
+            .or_else(|_| app.path().home_dir().map(|home| home.join("Documents")))?;
+        let default = default_library(&documents)?;
         fs::create_dir_all(&default)?;
         default
     };
@@ -643,6 +651,22 @@ mod tests {
         write_notes_root,
     };
     use std::path::Path;
+
+    #[test]
+    fn default_library_prefers_an_existing_my_simple_ai_folder_without_moving_notes() {
+        let documents = tempfile::tempdir().unwrap();
+        let new = documents.path().join("Simple Harness/notes");
+        assert_eq!(super::default_library(documents.path()).unwrap(), new);
+        let old = documents.path().join("My Simple AI/notes");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("saved.md"), "still here").unwrap();
+        assert_eq!(super::default_library(documents.path()).unwrap(), old);
+        assert!(!new.exists());
+        assert_eq!(
+            std::fs::read_to_string(old.join("saved.md")).unwrap(),
+            "still here"
+        );
+    }
 
     #[test]
     fn deletes_only_the_selected_markdown_file_in_the_library() {

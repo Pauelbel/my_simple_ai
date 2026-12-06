@@ -14,22 +14,37 @@ use tauri_plugin_dialog::DialogExt;
 #[tauri::command]
 pub async fn release_model_request(
     app: AppHandle,
+    provider: Option<String>,
+    consumer: Option<String>,
     action: ModelAction,
     server: String,
     model: Option<String>,
     messages: Option<Vec<ChatMessage>>,
 ) -> Result<ModelReply, String> {
-    enabled_package(&app, "models")?;
-    if matches!(action, ModelAction::Reply)
-        && enabled_package(&app, "chat").is_err()
-        && enabled_package(&app, "memory").is_err()
-    {
-        return Err("Для отправки сообщения подключите «Чат и навыки» или «Память».".into());
+    let provider = provider.as_deref().unwrap_or("models");
+    let source = enabled_package(&app, provider)?;
+    if !source.sidebar.as_ref().map_or(provider == "models", |ui| {
+        ui.provides.iter().any(|s| s == "completion")
+    }) {
+        return Err("Подключите поставщика моделей в настройках.".into());
+    }
+    if matches!(action, ModelAction::Reply) {
+        let consumer = consumer.as_deref().ok_or("Не выбран получатель ответа.")?;
+        let target = enabled_package(&app, consumer)?;
+        if !target
+            .sidebar
+            .as_ref()
+            .map_or(matches!(consumer, "chat" | "memory"), |ui| {
+                ui.uses.iter().any(|s| s == "completion")
+            })
+        {
+            return Err("Доступ к модели не запрошен этим плагином.".into());
+        }
     }
     request_with_messages(action, &server, model.as_deref(), messages.as_deref()).await
 }
 
-const PYTHON_GUIDE: &str = "Установите Python и создайте окружение командами PowerShell: py -m venv \"$env:LOCALAPPDATA/MySimpleAI/qa-venv\" и & \"$env:LOCALAPPDATA/MySimpleAI/qa-venv/Scripts/python.exe\" -m pip install -r https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/tags/plugin-autotests-v1.0.0/plugins/autotests/requirements.txt. Для другого окружения задайте MSA_QA_PYTHON и перезапустите приложение.";
+const PYTHON_GUIDE: &str = "Установите Python и создайте окружение командами PowerShell: py -m venv \"$env:LOCALAPPDATA/MySimpleAI/qa-venv\" и & \"$env:LOCALAPPDATA/MySimpleAI/qa-venv/Scripts/python.exe\" -m pip install -r https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/tags/plugin-autotests-v1.1.0/plugins/autotests/requirements.txt. Для другого окружения задайте MSA_QA_PYTHON и перезапустите приложение.";
 const SCENARIO_GUIDE: &str = "Выберите свой файл test_*.py в папке scenarios проекта. В имени допустимы латинские буквы, цифры и подчёркивания.";
 const SCRATCH_ERROR: &str = "Не удалось создать временные файлы автотестов. Проверьте свободное место и доступ к временному каталогу.";
 const QA_RUNNER: &str = "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module('runner',run_name='__main__')";
@@ -51,7 +66,7 @@ pub struct QaResult {
     results_path: Option<String>,
 }
 
-fn python() -> Result<PathBuf, String> {
+pub(crate) fn python() -> Result<PathBuf, String> {
     let path = std::env::var_os("MSA_QA_PYTHON")
         .map(PathBuf::from)
         .or_else(|| {

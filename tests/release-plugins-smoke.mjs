@@ -16,6 +16,7 @@ const apps = join(root, 'apps')
 const require = createRequire(join(apps, 'package.json'))
 const { chromium } = require('playwright-core')
 const live = process.argv.includes('--live')
+const upgrade = process.argv.includes('--upgrade')
 const id = 'ai.mysimple.desktop.release-qa-' + randomBytes(8).toString('hex')
 const target = join(apps, 'src-tauri', 'target', 'models-rc')
 const dist = join(target, 'release-ui')
@@ -53,6 +54,16 @@ await listen(model)
 const endpoint = 'http://127.0.0.1:' + model.address().port
 const executable = join(target, 'x86_64-pc-windows-gnu/debug/my-simple-ai.exe')
 const listings = JSON.parse(await readFile(join(root, 'plugins/listings.json'), 'utf8'))
+if (upgrade) {
+  const receipts = join(process.env.LOCALAPPDATA, id, 'plugins', 'packages-v3')
+  await mkdir(receipts, {recursive:true})
+  const catalog = (await readFile(join(root, 'plugins/catalog-v3.signed.json'))).toString('base64')
+  for (const name of Object.keys(listings)) {
+    const old = spawnSync('git', ['show', 'plugin-' + name + '-v1.0.0:plugins/' + name + '/package.json'], {cwd:root, windowsHide:true})
+    assert.equal(old.status, 0)
+    await writeFile(join(receipts, name + '.json'), JSON.stringify({enabled:true, catalog, package:old.stdout.toString('base64')}), {flag:'wx'})
+  }
+}
 let app, browser, page
 const errors = []
 async function start() {
@@ -107,18 +118,31 @@ const row = id => page.locator('.plugin-row').filter({ has: page.getByText(listi
 const frame = id => page.frameLocator('iframe[title="' + listings[id][0] + '"]')
 async function install(id) {
   await manager()
-  if (live) await button(row(id), 'Подключить').click()
+  const version = JSON.parse(await readFile(join(root, 'plugins', id, 'package.json'), 'utf8')).version
+  if (upgrade) await row(id).getByText('1.0.0', { exact:true }).waitFor()
+  if (live) await button(row(id), upgrade ? 'Обновить до ' + version : 'Подключить').click()
   else {
     const details = page.locator('details').filter({ hasText: 'Подключение из файла' })
     if (!await details.evaluate(el => el.open)) await details.locator('summary').click()
     await details.locator('input[type=file]').setInputFiles(join(root, 'plugins', id, 'package.json'))
     await button(details, 'Проверить и подключить').click()
   }
+  await row(id).getByText(version, { exact:true }).waitFor()
   await tab(listings[id][0]).waitFor()
-  await rail(listings[id][0]).waitFor()
-  console.log('Installed', id, live ? 'from GitHub' : 'from package.json')
+  const shortcut = rail(listings[id][0])
+  await tab(listings[id][0]).locator('svg path').waitFor()
+  if (['models', 'memory'].includes(id)) assert.equal(await shortcut.count(), 0)
+  else await shortcut.locator('svg path').waitFor()
+  console.log(upgrade ? 'Updated' : 'Installed', id, live ? 'from GitHub' : 'from package.json')
 }
-async function open(id) {
+async function open(id, settingsOnly = false) {
+  if (settingsOnly || ['models', 'memory'].includes(id)) {
+    await settings()
+    await tab(listings[id][0]).click()
+    const f = frame(id)
+    await f.locator('html.plugin-frame').waitFor()
+    return f
+  }
   const shortcut = rail(listings[id][0])
   await shortcut.click()
   await page.getByRole('heading', { name: listings[id][0], level: 1, exact: true }).waitFor()
@@ -171,6 +195,56 @@ public static extern bool Click(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lpa
   await qa.getByText('test_local: пройден', { exact: true }).waitFor()
   assert.ok((await qa.locator('code').innerText()).includes(join(project, 'runs')))
 }
+async function recordTest(workspace) {
+  const name = 'MSA-record-' + randomBytes(8).toString('hex')
+  let clicks = 0
+  const fixture = createServer((req, res) => {
+    if (req.url === '/checked') { clicks++; return res.end('ok') }
+    res.setHeader('content-type', 'text/html;charset=utf-8')
+    res.end('<title>' + name + '</title><button data-testid="confirm" onclick="fetch(\'/checked\')">' + name + '</button>')
+  })
+  await listen(fixture)
+  try {
+    await workspace.getByRole('textbox', { name: 'Адрес сайта' }).fill('http://127.0.0.1:' + fixture.address().port)
+    await button(workspace, 'Начать запись').click()
+    await workspace.getByText(/Запись активна/).waitFor({ timeout: 30000 })
+    const click = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+      Add-Type -AssemblyName WindowsBase,UIAutomationTypes,UIAutomationClient
+      $ae = [System.Windows.Automation.AutomationElement]
+      $scope = [System.Windows.Automation.TreeScope]
+      $condition = [System.Windows.Automation.PropertyCondition]::new($ae::NameProperty, $env:MSA_TEST_CLICK)
+      $end = [datetime]::UtcNow.AddSeconds(12)
+      do {
+        foreach ($win in $ae::RootElement.FindAll($scope::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
+          if ($win.Current.Name -notlike "$env:MSA_TEST_CLICK*") { continue }
+          $element = $win.FindFirst($scope::Descendants, $condition)
+          if ($element -and $element.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+            $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            exit 0
+          }
+          foreach ($match in $win.FindAll($scope::Descendants, $condition)) {
+            if ($match.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+              $match.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+              exit 0
+            }
+          }
+        }
+        Start-Sleep -Milliseconds 150
+      } while ([datetime]::UtcNow -lt $end)
+      exit 1
+    `], { windowsHide: true, timeout: 18000, env: { ...process.env, MSA_TEST_CLICK: name } })
+    assert.equal(click.status, 0, 'The isolated Edge window must expose the fixture button')
+    await workspace.getByRole('combobox', { name: 'Локатор', exact: true }).first().waitFor()
+    await button(workspace, 'Остановить').click()
+    await workspace.getByRole('textbox', {name:'Имя сценария'}).fill('sidebar')
+    await button(workspace, 'Сохранить тест').click()
+    await workspace.getByText('test_sidebar.py', {exact:true}).waitFor()
+    await button(workspace, 'Запустить все тесты').click()
+    await workspace.getByText('Прошёл', {exact:true}).first().waitFor({timeout:60000})
+    assert.ok(clicks >= 2, 'The recorded scenario must click the fixture again')
+    console.log('Recorded an Edge interaction, saved Python and replayed it from the project.')
+  } finally { await close(fixture) }
+}
 async function run() {
   await start()
   await button(page, 'Новая заметка').click()
@@ -179,7 +253,18 @@ async function run() {
   await input.press('Enter')
   await page.getByRole('heading', { name: 'Проверка каталога', level: 2 }).waitFor()
   await settings()
+  if (upgrade) {
+    const legacy = await open('chat')
+    await button(legacy, 'Новый диалог').click()
+    await legacy.getByRole('textbox', {name:'Сообщение'}).fill('Черновик пакета 1.0.0')
+    await page.waitForFunction(() => localStorage.getItem('my-simple-ai.plugins.release.chat.v1')?.includes('Черновик пакета 1.0.0'))
+  }
   for (const id of Object.keys(listings)) await install(id)
+  if (upgrade) {
+    const chat = await open('chat')
+    assert.equal(await chat.getByRole('textbox', {name:'Сообщение'}).inputValue(), 'Черновик пакета 1.0.0')
+    console.log('Previous chat draft survived the upgrade of all four signed packages.')
+  }
   const models = await open('models')
   const address = models.getByRole('textbox', { name: 'Адрес сервера' })
   if (process.argv.includes('--ollama')) {
@@ -208,7 +293,18 @@ async function run() {
   await button(chat, 'Отправить').click()
   await chat.getByText('Готово', { exact: true }).waitFor()
   assert.ok(requests.some(dialogue => dialogue.some(m => m.role === 'system' && m.content.includes(fact))))
-  const qa = await open('autotests')
+  await (await open('chat', true)).getByRole('textbox', { name: 'Название навыка' }).waitFor()
+  const workspace = await open('autotests')
+  await workspace.getByRole('complementary', { name: 'Проекты автотестов' }).waitFor()
+  await button(workspace, 'Новый проект').click()
+  await workspace.getByRole('textbox', { name: 'Название проекта' }).fill('Локальная проверка')
+  await button(workspace, 'Создать проект').click()
+  await button(workspace, 'Локальная проверка').waitFor()
+  await button(workspace, 'Записать тест').click()
+  await workspace.getByRole('textbox', { name: 'Адрес сайта' }).waitFor()
+  if (process.argv.includes('--record')) await recordTest(workspace)
+  const qa = await open('autotests', true)
+  await qa.getByRole('spinbutton', { name: 'Ждать загрузку страницы' }).waitFor()
   await button(qa, 'Проверить автотесты').click()
   await qa.getByText('Демотест прошёл.').waitFor({ timeout: 110000 })
   await qa.getByText(/: пройден$/).waitFor()
@@ -217,6 +313,16 @@ async function run() {
     if (light) { await settings(); await tab('Общие').click(); await page.getByRole('switch', { name: 'Тёмная тема' }).click() }
     for (const id of Object.keys(listings)) {
       const current = await open(id)
+      if (id === 'chat') await current.getByRole('complementary', { name: 'Список чатов' }).waitFor()
+      if (id === 'autotests') {
+        await current.getByRole('complementary', { name: 'Прогоны' }).waitFor()
+        await button(current, 'Локальная проверка').waitFor()
+        if (process.argv.includes('--record')) await current.getByText('test_sidebar.py', {exact:true}).waitFor()
+      }
+      if (process.env.MSA_SMOKE_SCREENSHOTS) {
+        await current.getByRole('heading').first().waitFor()
+        await page.screenshot({ path: join(process.env.MSA_SMOKE_SCREENSHOTS, id + (light ? '-light' : '-dark') + '.png') })
+      }
       const info = await current.locator('html').evaluate(el => {
         let parentDenied = false, storageDenied = false
         try { parent.document.title } catch { parentDenied = true }
@@ -276,6 +382,7 @@ try {
   await run()
 } catch (error) {
   if (page && !page.isClosed()) {
+    for (const f of page.frames().slice(1)) console.error('Plugin state:', (await f.locator('body').innerText({timeout: 1000}).catch(() => '')).slice(0, 1200))
     console.error('App state:', page.url(), await page.locator('body').innerText({ timeout: 1000 }).catch(() => ''), errors)
   }
   throw error

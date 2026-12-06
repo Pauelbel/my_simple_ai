@@ -11,6 +11,8 @@ extern "C" {}
 mod models_host;
 mod notes;
 #[cfg(feature = "models-host")]
+mod plugin_worker;
+#[cfg(feature = "models-host")]
 mod release_actions;
 #[cfg(feature = "models-host")]
 mod release_plugins;
@@ -43,6 +45,7 @@ pub fn run() {
     #[cfg(feature = "models-host")]
     let builder = builder
         .manage(release_plugins::ReleasePlugins::default())
+        .manage(plugin_worker::Workers::default())
         .register_uri_scheme_protocol("msa-plugin", |context, request| {
             release_plugins::release_asset(context.app_handle(), request)
         });
@@ -95,6 +98,8 @@ pub fn run() {
                     release_plugins::release_install_file,
                     release_plugins::release_enable,
                     release_plugins::release_remove,
+                    plugin_worker::release_worker_call,
+                    plugin_worker::release_worker_close,
                     release_actions::release_model_request,
                     release_actions::release_qa_demo,
                     release_actions::release_qa_project,

@@ -3,6 +3,7 @@ import './plugin-ui.css'
 
 export type Init = {
   id: string
+  view?: 'workspace' | 'settings' | 'service'
   dark: boolean
   stored: string | null
   modelEnabled: boolean
@@ -33,7 +34,7 @@ export function start(id: string, mount: (ui: PluginUI) => void) {
     root.classList.add('app-frame', 'plugin-frame')
     root.classList.toggle('light', !init.dark)
     const target = document.createElement('main')
-    target.className = 'settings-content'
+    target.className = init.view === 'workspace' ? 'plugin-workspace' : 'settings-content'
     const notice = document.createElement('p')
     notice.setAttribute('role', 'alert')
     notice.hidden = true
@@ -47,7 +48,7 @@ export function start(id: string, mount: (ui: PluginUI) => void) {
         const timer = setTimeout(() => {
           pending.delete(seq)
           reject(Error('Приложение не ответило. Открой вкладку плагина снова.'))
-        }, action.startsWith('qa-') ? 300_000 : 90_000)
+        }, action.startsWith('qa') ? 300_000 : 90_000)
         pending.set(seq, (ok, value) => {
           clearTimeout(timer)
           if (ok) resolve(value as T)

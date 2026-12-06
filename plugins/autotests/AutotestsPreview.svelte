@@ -68,7 +68,7 @@
 </section>
 
 <style>
-  .autotests-preview { display: grid; gap: 8px; }
+  .autotests-preview { margin-top: 12px; display: grid; gap: 8px; }
   h2, p, ul { margin: 0; }
   h2 { font-size: 15px; }
   p, ul { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }

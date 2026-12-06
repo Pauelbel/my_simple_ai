@@ -110,3 +110,28 @@ def test_official_allure_produces_a_single_html_file(tmp_path):
     with pytest.raises(FileExistsError):
         export(directory / "allure-results", result)
     assert result.read_bytes() == html
+
+
+def test_recorder_rejects_redirected_scenario_folder(tmp_path, monkeypatch):
+    from studio_bridge import RecorderPanel
+    panel = RecorderPanel(tmp_path)
+    panel.mode = "test"
+    panel.rows = [{"action": "click", "group_id": 0}]
+    resolve = Path.resolve
+    scenarios = tmp_path / "scenarios"
+    monkeypatch.setattr(Path, "resolve", lambda path: tmp_path.parent if path == scenarios else resolve(path))
+    with pytest.raises(ValueError, match="Папка сценариев"):
+        panel.save("def test_safe(): pass", name="safe")
+    assert not (scenarios / "test_safe.py").exists()
+
+
+def test_worker_settings_only_run_a_selected_test(tmp_path):
+    from worker import Workspace
+    worker = Workspace(tmp_path)
+    folder = tmp_path / "scenarios"
+    folder.mkdir()
+    case = folder / "test_selected.py"
+    case.write_text("def test_selected(): pass", encoding="utf-8")
+    with pytest.raises(ValueError):
+        worker.command("qa-project", {"file": "scenarios/test_selected.py"})
+    assert worker.command("qa-project", {"file": str(case)})["ok"]

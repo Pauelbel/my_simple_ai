@@ -1,15 +1,45 @@
 <script lang="ts">
+  import { tick } from 'svelte'
+  import Icon from '../../apps/src/lib/Icon.svelte'
+  import PanelDivider from '../../apps/src/lib/PanelDivider.svelte'
+  import ChatMarkdown from './ChatMarkdown.svelte'
   import { createChatPlugin, type ChatModel, type ChatSkill, type ChatStorage, type Conversation } from './chat.mjs'
 
   type Memory = {
     getContext(prompt: string): string | Promise<string>
     observe?(turn: { prompt: string; answer: string }): void | Promise<void>
   }
-  let { model, memory, storage }: { model?: ChatModel; memory?: Memory; storage?: ChatStorage } = $props()
+  let { model, memory, storage, view = 'preview', modelName = '' }: { view?: 'settings' | 'workspace' | 'preview'; modelName?: string; model?: ChatModel; memory?: Memory; storage?: ChatStorage } = $props()
   const scope = $props.id()
   let plugin = $state.raw<ReturnType<typeof createChatPlugin>>()
   let chats = $state<Conversation[]>([])
   let skills = $state<ChatSkill[]>([])
+  let listWidth = $state(176)
+  let composer = $state<HTMLTextAreaElement>()
+  let transcript = $state<HTMLDivElement>()
+  async function choose(id: string) {
+    if (!plugin) return
+    act(() => {
+      plugin!.selectConversation(id)
+      current = id
+      useMemory = false
+      skillId = ''
+    })
+    await tick()
+    composer?.focus()
+  }
+
+  function newChat() {
+    act(() => { current = plugin!.createConversation(); useMemory = false; skillId = '' })
+    void tick().then(() => composer?.focus())
+  }
+
+  $effect(() => {
+    if (selected && transcript) {
+      const count = selected.messages.length
+      if (count) void tick().then(() => { if (transcript) transcript.scrollTop = transcript.scrollHeight })
+    }
+  })
   let current = $state('')
   let selected = $derived(chats.find(chat => chat.id === current))
   let skillId = $state('')
@@ -53,6 +83,7 @@
           return model(request)
         },
       })
+      current = plugin.selectedConversation()
       refresh()
     } catch (reason) { error = message(reason) }
   }
@@ -130,75 +161,82 @@
 
   function title(chat: Conversation, index: number) {
     return (chat.messages.find(item => item.role === 'user')?.content ?? chat.draft)
-      .replace(/\s+/gu, ' ').trim().slice(0, 54) || ('Диалог ' + (index + 1))
+      .replace(/\s+/gu, ' ').trim().slice(0, 54) || ('Чат ' + (index + 1))
   }
 </script>
 
-<section class="settings-card chat-preview" aria-labelledby={scope + '-title'}>
-  <h2 id={scope + '-title'}>Чат и навыки</h2>
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if notice}<p role="status">{notice}</p>{/if}
-  <p>История, черновики и навыки хранятся на этом устройстве. Для ответа нужна выбранная локальная модель.</p>
-
-  <div class="topline">
-    <label for={scope + '-conversation'}>Диалог</label>
-    <select id={scope + '-conversation'} value={current} disabled={!chats.length}
-      aria-describedby={scope + '-chat-help'}
-      onchange={(event) => { current = event.currentTarget.value; error = ''; notice = '' }}>
-      {#if !chats.length}<option value="">Нет диалогов</option>{/if}
-      {#each chats as chat, index (chat.id)}<option value={chat.id}>{title(chat, index)}</option>{/each}
-    </select>
-    <button class="button" type="button" title="Открыть пустой диалог и сохранить его на этом устройстве."
-      disabled={!plugin} onclick={() => act(() => { current = plugin?.createConversation() ?? '' })}>Новый диалог</button>
-    {#if selected}
-      <button class="button delete" type="button" title="Подтвердить удаление переписки и черновика этого диалога."
-        disabled={sending} onclick={() => requestDelete('chat', current)}>Удалить диалог</button>
-    {/if}
-  </div>
-  <p id={scope + '-chat-help'}>Выбери беседу, чтобы вернуться к её истории и черновику.</p>
-
-  {#if selected}
-    <div class="transcript" aria-label="История диалога" aria-live="polite">
-      {#each selected.messages as item}
-        <div class="turn">
-          <strong>{item.role === 'user' ? 'Ты' : 'Модель'}</strong>
-          <div class="message">{item.content}</div>
+{#if view !== 'settings'}
+<section class="chat" aria-label="Чат с моделью" style:--list-width={listWidth + 'px'}>
+  <aside class="folder-panel" aria-label="Список чатов">
+    <div class="panel-heading">
+      <h2>Чаты</h2>
+      <button class="accent-button" type="button" title="Новый чат" aria-label="Новый диалог"
+        disabled={!plugin} onclick={newChat}><Icon name="plus" size={18} /></button>
+    </div>
+    <div class="folder-list">
+      {#each chats as chat, index (chat.id)}
+        {@const label = title(chat, index)}
+        <div class="note-row list-item-with-action" class:active={current === chat.id}>
+          <button class="folder-root" title={label} aria-current={current === chat.id ? 'true' : undefined}
+            onclick={() => choose(chat.id)}><Icon name="chat" size={17} /><span>{label}</span></button>
+          <button class="list-delete" type="button" title="Удалить чат" aria-label={'Удалить чат «' + label + '»'}
+            disabled={sending} onclick={() => requestDelete('chat', chat.id)}><Icon name="trash" size={14} /></button>
         </div>
-      {:else}
-        <p>В этом диалоге ещё нет сообщений.</p>
       {/each}
     </div>
-
-    <form class="compose" onsubmit={send}>
-      <label for={scope + '-draft'}>Сообщение</label>
-      <textarea id={scope + '-draft'} value={selected.draft} maxlength="24000" rows="3"
-        aria-describedby={scope + '-draft-help'} oninput={event => editDraft(event.currentTarget.value)}></textarea>
-      <p id={scope + '-draft-help'}>Черновик сохраняется при вводе. При ошибке ответа текст останется здесь.</p>
-      <label for={scope + '-attach-skill'}>Навык для ответа</label>
-      <select id={scope + '-attach-skill'} value={skillId} aria-describedby={scope + '-attach-help'}
-        onchange={event => skillId = event.currentTarget.value}>
-        <option value="">Без навыка</option>
-        {#each skills as skill (skill.id)}<option value={skill.id}>{skill.name}</option>{/each}
-      </select>
-      <p id={scope + '-attach-help'}>Передаётся только выбранный навык и только вместе с этим запросом.</p>
-      {#if memory}
-        <label class="memory-check">
-          <input type="checkbox" bind:checked={useMemory} aria-describedby={scope + '-memory-help'} />
-          Использовать память в этой беседе
-        </label>
-        <p id={scope + '-memory-help'}>Приложит подходящие факты к запросу и предложит памяти сохранить новые факты из сообщения.</p>
-      {/if}
+    <PanelDivider bind:width={listWidth} minWidth={112} maxWidth={320} label="Ширина списка чатов" />
+  </aside>
+  <div class="chat-content">
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if selected}
+      <div class="transcript" role="log" aria-label="Сообщения чата" bind:this={transcript}>
+        {#each selected.messages as item}
+          {#if item.role === 'user'}
+            <div class="question">{item.content}</div>
+          {:else}
+            <div class="answer"><ChatMarkdown content={item.content} /></div>
+          {/if}
+        {/each}
+      </div>
       {#if !model}<p role="status">Чтобы получить ответ, выбери модель в настройках «Модели». Историю и навыки можно открыть без неё.</p>{/if}
-      <button class="button primary" type="submit" title="Передать сообщение и историю текущей беседы выбранной локальной модели."
-        disabled={!model || sending || !selected.draft.trim()}>
-        {sending ? 'Жду ответ…' : 'Отправить'}
-      </button>
-    </form>
-  {/if}
+      <form class="message-box" onsubmit={send}>
+        <textarea aria-label="Сообщение" placeholder="Напишите сообщение…" bind:this={composer}
+          title="Enter отправляет сообщение, Shift + Enter переносит строку" value={selected.draft} maxlength="24000" rows="3"
+          onkeydown={event => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+              event.preventDefault()
+              event.currentTarget.form?.requestSubmit()
+            }
+          }} oninput={event => editDraft(event.currentTarget.value)}></textarea>
+        <div class="topline">
+          {#if modelName}<span class="model-name" title={modelName}>{modelName}</span>{/if}
+          {#if skills.length}
+            <select aria-label="Навык для ответа" title="Добавить выбранную инструкцию к сообщению" bind:value={skillId}>
+              <option value="">Без навыка</option>
+              {#each skills as skill (skill.id)}<option value={skill.id}>{skill.name}</option>{/each}
+            </select>
+          {/if}
+          {#if memory}
+            <label class="memory-check" title="Добавлять подходящие факты к запросу и запоминать новые факты из беседы">
+              <input type="checkbox" bind:checked={useMemory} /> Использовать память
+            </label>
+          {/if}
+          <button class="button primary send" type="submit" title="Отправить сообщение" aria-label="Отправить"
+            disabled={!model || sending || !selected.draft.trim()}>{#if sending}Жду ответ…{:else}<Icon name="send" size={16} />{/if}</button>
+        </div>
+      </form>
+    {:else}
+      <div class="empty"><button class="button" disabled={!plugin} onclick={newChat}><Icon name="plus" size={15} /> Новый чат</button></div>
+    {/if}
+  </div>
 </section>
+{/if}
 
+{#if view !== 'workspace'}
 <section class="settings-card chat-preview" aria-labelledby={scope + '-skills-title'}>
   <h2 id={scope + '-skills-title'}>Навыки</h2>
+  {#if view === 'settings' && error}<p class="error" role="alert">{error}</p>{/if}
+  {#if notice}<p role="status">{notice}</p>{/if}
   <p>Навык — это текстовая инструкция для модели, например «Отвечай кратко». Команды и действия он не запускает.</p>
   <label for={scope + '-edit-skill'}>Редактировать навык</label>
   <select id={scope + '-edit-skill'} title="Выбери сохранённый навык для правки или создай новый." value={editingSkill} onchange={event => selectSkillForEdit(event.currentTarget.value)}>
@@ -221,6 +259,8 @@
   </form>
 </section>
 
+{/if}
+
 <dialog bind:this={deleteDialog} aria-labelledby={scope + '-delete-title'}>
   <form class="compose" onsubmit={confirmDelete}>
     <h2 id={scope + '-delete-title'}>{deletion?.kind === 'skill' ? 'Удалить навык?' : 'Удалить диалог?'}</h2>
@@ -233,11 +273,9 @@
 </dialog>
 
 <style>
-  .chat-preview, .compose, .transcript { display: grid; gap: .55rem; }
-  .chat-preview + .chat-preview { margin-top: .75rem; }
+  .chat-preview, .compose { display: grid; gap: .55rem; }
   .topline { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; }
   .topline select { flex: 1 1 8rem; }
-  .compose > .button { justify-self: start; }
   input:not([type=checkbox]), select, textarea {
     min-width: 0;
     max-width: 100%;
@@ -254,8 +292,19 @@
   p { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
   .error, .delete:hover { color: var(--danger); }
   .memory-check { display: flex; gap: .35rem; align-items: center; }
-  .transcript { min-width: 0; max-height: 20rem; overflow: auto; }
-  .turn { padding: .45rem; border: 1px solid var(--field-border); border-radius: var(--control-radius); }
-  .message { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .chat { display:grid; grid-template-columns:var(--list-width) minmax(0,1fr); min-height:0; height:100%; }
+  .panel-heading h2 { font-size:12px; font-weight:600; }
+  .chat-content { min-width:0; min-height:0; display:flex; flex-direction:column; gap:8px; padding:10px 14px; }
+  .empty { display:grid; place-items:center; flex:1; }
+  .transcript { flex:1; min-height:0; overflow:auto; padding:4px 6px; font-size:14px; overflow-wrap:anywhere; }
+  .question { white-space:pre-wrap; background:var(--surface-2); border-radius:8px; width:fit-content; max-width:85%; margin:6px 0 14px auto; padding:8px 12px; }
+  .answer { margin-bottom:18px; --chat-text-zoom:0px; }
+  .message-box { border:1px solid var(--field-border); border-radius:var(--field-radius); background:var(--surface); padding:7px 9px; }
+  .message-box textarea { width:100%; border:0; background:transparent; resize:none; font-size:14px; }
+  .message-box:focus-within { border-color:var(--accent); }
+  .message-box .topline { font-size:12px; color:var(--muted); }
+  .topline .model-name { max-width:40%; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+  .send { margin-left:auto; padding:4px 7px; }
+  .chat + .chat-preview { margin-top:10px; }
   dialog { max-width: min(28rem, calc(100vw - 2rem)); color: var(--text); background: var(--surface-2); border: 1px solid var(--field-border); }
 </style>

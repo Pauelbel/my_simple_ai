@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import type { CatalogPlugin, InstalledModule } from './module-settings'
+import type { CatalogPlugin, InstalledModule, PluginInterface } from './module-settings'
 
 export type PluginId = string
 export function isPluginId(value: unknown): value is PluginId {
@@ -13,15 +13,23 @@ export function releaseId(tab: string | undefined) {
 }
 
 type Listing = { id: PluginId; version: string; label: string; description: string }
-type Receipt = Listing & { enabled: boolean }
+type Receipt = Listing & { enabled: boolean; sidebar?: PluginInterface }
 function asOffer(entry: Listing): CatalogPlugin {
   return { version: entry.version, manifest: {
     schemaVersion: 1, id: 'package:' + entry.id, label: entry.label, description: entry.description,
     setting: { label: entry.label, default: true },
   } }
 }
+// The first signed packages predate declarative services and navigation.
+function legacyInterface(id: string): PluginInterface {
+  const provides = id === 'models' ? ['completion'] : id === 'memory' ? ['context'] : []
+  const uses = id === 'chat' ? ['completion', 'context'] : id === 'memory' ? ['completion'] : []
+  const target = id === 'models' || id === 'memory' ? 'settings' : 'workspace'
+  return { provides, uses, target, iconPath: '' }
+}
+
 function installed(entry: Receipt): InstalledModule {
-  return { ...asOffer(entry), installed: entry.enabled, value: true }
+  return { ...asOffer(entry), sidebar: entry.sidebar ?? legacyInterface(entry.id), installed: entry.enabled, value: true }
 }
 export async function offers() { return (await invoke<Listing[]>('release_offers')).map(asOffer) }
 export async function current() { return (await invoke<Receipt[]>('release_current')).map(installed) }
@@ -44,8 +52,8 @@ export async function remove(id: PluginId) {
   await invoke('release_remove', { id })
   localStorage.removeItem(dataKey(id))
 }
-export function profile() {
-  const raw = readData('models')
+export function profile(provider: string) {
+  const raw = readData(provider)
   if (raw) {
     try {
       const saved = JSON.parse(raw)

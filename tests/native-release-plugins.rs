@@ -173,10 +173,47 @@ fn repair_and_confirmed_removal_only_touch_the_selected_receipt() {
 }
 
 #[test]
+fn signed_interface_can_register_a_workspace_but_cannot_inject_markup_or_write_outside_it() {
+    let signer = test_key();
+    let key = signer.public_key().as_ref();
+    let id = "calendar";
+    let (bytes, mut offer) = fixture(id, "1.0.0");
+    let mut package: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    package["apiVersion"] = json!(2);
+    package["sidebar"] = json!({
+        "iconPath": "M3 5h18v16H3z", "target": "workspace", "provides": [], "uses": []
+    });
+    let mut accepts = |value: &serde_json::Value| {
+        let bytes = serde_json::to_vec(value).unwrap();
+        offer["sha256"] = json!(hex_digest(&bytes));
+        verify(id, key, &sign_catalog(&signer, &[offer.clone()]), &bytes).is_ok()
+    };
+    assert!(accepts(&package));
+    for (field, bad) in [
+        ("target", "notes"),
+        ("iconPath", "M0 0<script>"),
+        ("worker", "../outside.py"),
+    ] {
+        let mut modified = package.clone();
+        modified["sidebar"][field] = json!(bad);
+        assert!(!accepts(&modified));
+    }
+    package["files"]["worker.py"] = json!("print(1)");
+    assert!(!accepts(&package));
+    package["sidebar"]["worker"] = json!("worker.py");
+    assert!(accepts(&package));
+    for name in ["../notes.py", "aux.py", "sub/test.py", "helper.exe"] {
+        let mut modified = package.clone();
+        modified["files"][name] = json!("bad");
+        assert!(!accepts(&modified));
+    }
+}
+
+#[test]
 fn native_installer_accepts_every_published_file_and_reopens_it_offline() {
     let dir = tempfile::tempdir().unwrap();
     let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-    let envelope = fs::read(packages.join("catalog-v3.signed.json")).unwrap();
+    let envelope = fs::read(packages.join("catalog-workspaces.signed.json")).unwrap();
     let key = trusted_key().unwrap();
     for id in PUBLISHED_IDS {
         let bytes = fs::read(packages.join(id).join("package.json")).unwrap();

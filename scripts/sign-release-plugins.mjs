@@ -19,10 +19,10 @@ if (process.argv[2] === '--create-key') {
   for (const [id, [label, description]] of Object.entries(listings)) {
     const bytes = await readFile(new URL(id + '/package.json', dir))
     const pkg = JSON.parse(bytes)
-    if (pkg.id !== id || pkg.apiVersion !== 1 || !/^\d+\.\d+\.\d+$/.test(pkg.version)) throw Error('Неверный пакет ' + id)
+    if (pkg.id !== id || pkg.apiVersion !== 2 || !/^\d+\.\d+\.\d+$/.test(pkg.version)) throw Error('Неверный пакет ' + id)
     plugins.push({ id, label, description, version: pkg.version, sha256: createHash('sha256').update(bytes).digest('hex') })
   }
   const payload = Buffer.from(JSON.stringify({ schemaVersion: 3, plugins }))
   const signature = sign(null, Buffer.concat([Buffer.from('my-simple-ai:plugin-catalog:v3\0'), payload]), key)
-  await writeFile(new URL('catalog-v3.signed.json', dir), JSON.stringify({ payload: payload.toString('base64'), signature: signature.toString('base64') }) + '\n')
+  await writeFile(new URL('catalog-workspaces.signed.json', dir), JSON.stringify({ payload: payload.toString('base64'), signature: signature.toString('base64') }) + '\n')
 }

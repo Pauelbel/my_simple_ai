@@ -40,9 +40,6 @@
   let releaseModules = $state<InstalledModule[]>([])
   let releaseOffers = $state<CatalogPlugin[]>([])
   let releaseLoaded = false
-  let memoryFrame: PluginFrame | undefined = $state()
-  let modelEnabled = $derived(releaseModules.some(item => item.manifest.id === 'package:models' && item.installed))
-  let memoryEnabled = $derived(releaseModules.some(item => item.manifest.id === 'package:memory' && item.installed))
   let allModules = $derived([...modules, ...releaseModules, ...(modelsPackage ? [modelsPackage] : [])])
   const chatPreviewId = 'chat-preview'
   const memoryPreviewId = 'memory-preview'
@@ -182,6 +179,7 @@
   let settingsTab = $state('general')
   let enabledModules = $derived(allModules.filter(entry => entry.installed)
     .sort((a, b) => a.manifest.label.localeCompare(b.manifest.label, 'ru') || a.manifest.id.localeCompare(b.manifest.id)))
+  let shortcuts = $derived(enabledModules.filter(item => item.sidebar?.target !== 'settings'))
   let selectedId = $derived.by(() => section === 'settings' ? settingsTab : section.slice('plugin:'.length))
   let selectedModule = $derived(enabledModules.find(entry => entry.manifest.id === selectedId))
   let selectedPackage = $derived(release.releaseId(selectedModule?.manifest.id))
@@ -970,6 +968,13 @@
 <svelte:window onpointermove={moveFolderPointer} onpointerup={finishFolderDrag}
   onpointercancel={clearFolderDrag} onblur={clearFolderDrag} onclick={(event) => { if (context && !menuEl?.contains(event.target as Node)) dismissEntryMenu() }} />
 
+{#snippet pluginIcon(path: string | undefined, size: number)}
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d={path || 'M4 4h6a2 2 0 1 1 4 0h6v6a2 2 0 1 0 0 4v6h-6a2 2 0 1 0-4 0H4v-6a2 2 0 1 1 0-4z'} />
+  </svg>
+{/snippet}
+
 <svelte:head><title>My Simple AI</title></svelte:head>
 
 <div class:light={!dark} class="app-frame" data-interface-font={interfaceFont} style:font-family={(findInterfaceFont(interfaceFont) ?? interfaceFonts[0]).family}>
@@ -978,11 +983,11 @@
       <button class:active={section === 'notes'} class="rail-button" title="Заметки" aria-label="Заметки"
         aria-current={section === 'notes' ? 'page' : undefined}
         onclick={() => changeSection('notes')}><Icon name="note" size={17} /></button>
-      {#each enabledModules as { manifest } (manifest.id)}
+      {#each shortcuts as { manifest, sidebar } (manifest.id)}
         {@const route = `plugin:${manifest.id}` as const}
         <button class="rail-button plugin-shortcut" class:active={section === route}
           title={manifest.label} aria-label={manifest.label} aria-current={section === route ? 'page' : undefined}
-          onclick={() => changeSection(route)}><span aria-hidden="true">{Array.from(manifest.label.trim())[0]}</span></button>
+          onclick={() => changeSection(route)}>{@render pluginIcon(sidebar?.iconPath, 18)}</button>
       {/each}
       <button class:active={section === 'settings'} class="rail-button" title="Настройки" aria-label="Настройки"
         aria-current={section === 'settings' ? 'page' : undefined}
@@ -1038,22 +1043,17 @@
         {#if section === 'settings'}
           <nav class="settings-nav" aria-label="Разделы настроек">
             {#each settingsTabs as tab (tab.id)}
+              {@const icon = enabledModules.find(item => item.manifest.id === tab.id)?.sidebar?.iconPath}
               <button class="button" class:primary={settingsTab === tab.id} aria-pressed={settingsTab === tab.id}
-                disabled={settingsBusy || updating} onclick={() => settingsTab = tab.id}>{tab.label}</button>
+                disabled={settingsBusy || updating} onclick={() => settingsTab = tab.id}>{#if icon}{@render pluginIcon(icon, 15)}{/if}{tab.label}</button>
             {/each}
           </nav>
         {/if}
         {#if moduleError && (settingsTab === 'plugins' || selectedModule)}<p class="error-banner" role="alert">{moduleError}</p>{/if}
         {#if releaseBuild && selectedPackage && selectedModule}
-          {#key selectedPackage}
-            {#if selectedPackage === 'chat' && memoryEnabled}
-              <PluginFrame id="memory" title="Контекст памяти" {dark} {modelEnabled} {memoryEnabled} hidden bind:this={memoryFrame} />
-            {/if}
-            <PluginFrame id={selectedPackage} title={selectedModule.manifest.label} {dark} {modelEnabled} {memoryEnabled}
-              memory={(action, prompt) => {
-                if (!memoryFrame) return Promise.reject(Error('Память ещё загружается. Повторите отправку.'))
-                return memoryFrame.memoryService(action, prompt)
-              }} />
+          {@const view = section === 'settings' ? 'settings' : 'workspace'}
+          {#key selectedPackage + view + selectedModule.version}
+            <PluginFrame id={selectedPackage} title={selectedModule.manifest.label} {view} {dark} plugins={releaseModules} />
           {/key}
         {:else if __MSA_MODELS_CANDIDATE__ && !import.meta.env.DEV && selectedModule?.manifest.id === modelsPackageId}
           {#await import('./lib/ModelsNative.svelte') then loaded}
@@ -1246,5 +1246,4 @@
 
 <style>
   .rail { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
-  .plugin-shortcut { font-size: 15px; font-weight: 600; }
 </style>

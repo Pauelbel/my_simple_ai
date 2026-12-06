@@ -24,7 +24,7 @@ pub(crate) const QA_FILES: [&str; 6] = [
     "requirements.txt",
 ];
 const CONTEXT: &[u8] = b"my-simple-ai:plugin-catalog:v3\0";
-const CATALOG: &str = "https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/heads/master/plugins/catalog-v3.signed.json";
+const CATALOG: &str = "https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/heads/master/plugins/catalog-workspaces.signed.json";
 const TAGS: &str = "https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/tags";
 const MAX_CATALOG: usize = 64 * 1024;
 const MAX_PACKAGE: usize = 2 * 1024 * 1024;
@@ -85,10 +85,58 @@ pub struct Offer {
     description: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PluginInterface {
+    icon_path: String,
+    target: String,
+    pub(crate) provides: Vec<String>,
+    pub(crate) uses: Vec<String>,
+    pub(crate) worker: Option<String>,
+}
+
+fn safe_resource(name: &str) -> bool {
+    let Some((stem, ext)) = name.split_once('.') else {
+        return false;
+    };
+    matches!(ext, "py" | "js" | "txt" | "html")
+        && validate_id(&stem.replace('_', "-")).is_ok()
+        && !stem.contains('-')
+}
+
+impl PluginInterface {
+    fn valid(&self, files: &BTreeMap<String, String>) -> bool {
+        matches!(self.target.as_str(), "settings" | "workspace")
+            && self.icon_path.starts_with(['M', 'm'])
+            && self.icon_path.len() <= 2048
+            && self
+                .icon_path
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b"MmLlHhVvCcSsQqTtAaZz., -".contains(&b))
+            && self
+                .provides
+                .iter()
+                .chain(&self.uses)
+                .all(|name| validate_id(name).is_ok())
+            && match &self.worker {
+                Some(name) => {
+                    name == "worker.py"
+                        && files.contains_key(name)
+                        && files.len() <= 32
+                        && files
+                            .iter()
+                            .all(|(name, body)| safe_resource(name) && !body.trim().is_empty())
+                }
+                None => files.is_empty(),
+            }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Package {
     api_version: u32,
+    pub(crate) sidebar: Option<PluginInterface>,
     id: String,
     version: String,
     script: String,
@@ -111,16 +159,18 @@ pub struct Installed {
     label: String,
     description: String,
     enabled: bool,
+    sidebar: Option<PluginInterface>,
 }
 
 impl Offer {
-    fn installed(self, enabled: bool) -> Installed {
+    fn installed(self, enabled: bool, sidebar: Option<PluginInterface>) -> Installed {
         Installed {
             id: self.id,
             version: self.version,
             label: self.label,
             description: self.description,
             enabled,
+            sidebar,
         }
     }
 }
@@ -131,7 +181,7 @@ struct Checked {
     package: Package,
 }
 
-fn validate_id(id: &str) -> Result<()> {
+pub(crate) fn validate_id(id: &str) -> Result<()> {
     if id.len() > 40
         || !id.starts_with(|c: char| c.is_ascii_lowercase())
         || !id
@@ -213,11 +263,20 @@ fn verify(id: &str, key: &[u8], catalog: &[u8], bytes: &[u8]) -> Result<(Offer, 
         );
     }
     let pkg: Package = serde_json::from_slice(bytes).map_err(|_| BAD_PACKAGE)?;
-    if pkg.api_version != 1
+    if !matches!(pkg.api_version, 1 | 2)
         || pkg.id != id
         || pkg.version != offer.version
         || pkg.script.trim().is_empty()
     {
+        return Err(BAD_PACKAGE.into());
+    }
+    if pkg.api_version == 2 {
+        if !pkg.sidebar.as_ref().is_some_and(|ui| ui.valid(&pkg.files)) {
+            return Err(BAD_PACKAGE.into());
+        }
+        return Ok((offer, pkg));
+    }
+    if pkg.sidebar.is_some() {
         return Err(BAD_PACKAGE.into());
     }
     let expected: &[&str] = if id == "autotests" { &QA_FILES } else { &[] };
@@ -250,14 +309,14 @@ fn load(file: &Path, id: &str, key: &[u8]) -> Result<Option<Checked>> {
     let bytes = b64(&receipt.package, MAX_PACKAGE).ok_or(BAD_PACKAGE)?;
     let (offer, package) = verify(id, key, &envelope, &bytes)?;
     Ok(Some(Checked {
-        info: offer.installed(receipt.enabled),
+        info: offer.installed(receipt.enabled, package.sidebar.clone()),
         receipt,
         package,
     }))
 }
 
 fn commit(file: &Path, id: &str, key: &[u8], envelope: &[u8], bytes: &[u8]) -> Result<Installed> {
-    let (offer, _) = verify(id, key, envelope, bytes)?;
+    let (offer, package) = verify(id, key, envelope, bytes)?;
     let enabled = match load(file, id, key) {
         Ok(Some(prior)) => {
             if parse_version(&offer.version) <= parse_version(&prior.info.version) {
@@ -276,7 +335,7 @@ fn commit(file: &Path, id: &str, key: &[u8], envelope: &[u8], bytes: &[u8]) -> R
         package: STANDARD.encode(bytes),
     };
     crate::write_app_json(file, &receipt).map_err(|_| STORAGE)?;
-    Ok(offer.installed(enabled))
+    Ok(offer.installed(enabled, package.sidebar))
 }
 
 fn set_enabled(file: &Path, id: &str, key: &[u8], enabled: bool) -> Result<Installed> {
@@ -307,7 +366,7 @@ async fn download(url: &str, limit: usize) -> Result<Vec<u8>> {
 async fn catalog_source() -> Result<Vec<u8>> {
     let response = match http_client(false, 10)?.get(CATALOG).send().await {
         Ok(response) if response.status().is_success() => response,
-        _ => return Ok(include_bytes!("../../../plugins/catalog-v3.signed.json").to_vec()),
+        _ => return Ok(include_bytes!("../../../plugins/catalog-workspaces.signed.json").to_vec()),
     };
     read_response(response, MAX_CATALOG, "Каталог плагинов GitHub").await
 }
@@ -426,6 +485,7 @@ fn finish_install(
         bytes,
     )?;
     pending.remove(id);
+    crate::plugin_worker::stop(app, id);
     Ok(result)
 }
 
@@ -444,6 +504,9 @@ pub fn release_enable(
         enabled,
     )?;
     pending.remove(&id);
+    if !enabled {
+        crate::plugin_worker::stop(&app, &id);
+    }
     Ok(info)
 }
 
@@ -452,6 +515,7 @@ pub fn release_remove(app: AppHandle, host: State<'_, ReleasePlugins>, id: Strin
     let mut pending = host.pending()?;
     remove_receipt(&directory(&app)?, &id)?;
     pending.remove(&id);
+    crate::plugin_worker::stop(&app, &id);
     Ok(())
 }
 
@@ -491,11 +555,21 @@ pub fn release_asset(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec
     let sources = |name| {
         format!("http://msa-plugin.localhost/{id}/{name} https://msa-plugin.localhost/{id}/{name} msa-plugin://localhost/{id}/{name}")
     };
-    let csp = format!("default-src 'none'; script-src {}; style-src {}; form-action 'none'; base-uri 'none'; frame-ancestors http://tauri.localhost https://tauri.localhost tauri://localhost; sandbox allow-scripts allow-forms", sources("plugin.js"), sources("plugin.css"));
+    let mut random = [0; 16];
+    if ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut random).is_err() {
+        return response.status(500).body(Vec::new()).unwrap();
+    }
+    let nonce = STANDARD.encode(random);
+    let csp = format!("default-src 'none'; script-src {}; style-src {} 'nonce-{nonce}'; img-src blob:; media-src blob:; form-action 'none'; base-uri 'none'; frame-ancestors http://tauri.localhost https://tauri.localhost tauri://localhost; sandbox allow-scripts allow-forms", sources("plugin.js"), sources("plugin.css"));
     let (kind, body) = match name {
         "plugin.js" => ("text/javascript; charset=utf-8", pkg.script),
         "plugin.css" => ("text/css; charset=utf-8", pkg.style),
-        _ => ("text/html; charset=utf-8", r#"<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="plugin.css"><script defer src="plugin.js"></script></head><body><div id="app"></div></body></html>"#.to_string()),
+        _ => (
+            "text/html; charset=utf-8",
+            format!(
+                r#"<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="plugin.css"><script nonce="{nonce}" defer src="plugin.js"></script></head><body><div id="app"></div></body></html>"#
+            ),
+        ),
     };
     response
         .header("Content-Security-Policy", csp)

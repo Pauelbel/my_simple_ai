@@ -6,7 +6,7 @@ import { test } from 'node:test'
 const read = path => readFile(new URL('../plugins/' + path, import.meta.url))
 
 test('downloadable packages match the signed release catalog byte for byte', async () => {
-  const envelope = JSON.parse(await read('catalog-v3.signed.json'))
+  const envelope = JSON.parse(await read('catalog-workspaces.signed.json'))
   const payload = Buffer.from(envelope.payload, 'base64')
   const publicBytes = Buffer.from((await read('catalog-publisher.pub')).toString().trim(), 'base64')
   const key = createPublicKey({ format: 'jwk', key: { kty: 'OKP', crv: 'Ed25519', x: publicBytes.toString('base64url') } })

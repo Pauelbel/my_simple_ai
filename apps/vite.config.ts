@@ -8,7 +8,8 @@ import { pluginPackagesDevTransport } from '../plugins/models/dev-package-transp
 export default defineConfig(({ command }) => ({
   define: { __MSA_MODELS_CANDIDATE__: JSON.stringify(command === 'build' && process.env.VITE_MSA_MODELS_HOST === 'candidate') },
   plugins: [svelte(), modelsDevTransport(), autotestsDevTransport(), pluginPackagesDevTransport()],
-  resolve: { dedupe: ['svelte'] },
+  resolve: { dedupe: ['svelte', 'remark-gfm', 'remark-parse', 'unified'] },
+  optimizeDeps: { include: ['remark-gfm', 'remark-parse', 'unified'] },
   clearScreen: false,
   server: {
     host: '127.0.0.1',

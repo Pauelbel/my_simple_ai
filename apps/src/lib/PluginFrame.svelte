@@ -1,21 +1,34 @@
 <script lang="ts">
   import { convertFileSrc, invoke } from '@tauri-apps/api/core'
   import { onMount } from 'svelte'
-  import { profile, readData, saveData, type PluginId } from './release-plugins'
+  import { profile, readData, releaseId, saveData, type PluginId } from './release-plugins'
+
+  import type { InstalledModule } from './module-settings'
+  import PluginFrame from './PluginFrame.svelte'
 
   type Service = 'context' | 'observe'
-  let { id, title, dark, modelEnabled, memoryEnabled, hidden = false, memory }: {
-    id: PluginId; title: string; dark: boolean; modelEnabled: boolean; memoryEnabled: boolean
-    hidden?: boolean; memory?: (service: Service, prompt: string) => Promise<unknown>
+  let { id, title, dark, plugins, view }: {
+    id: PluginId; title: string; dark: boolean; plugins: InstalledModule[]; view: 'workspace' | 'settings' | 'service'
   } = $props()
+  let hidden = $derived(view === 'service')
+  let descriptor = $derived(plugins.find(item => item.installed && releaseId(item.manifest.id) === id)?.sidebar)
+  function provider(name: string) {
+    if (!descriptor?.uses.includes(name)) return undefined
+    return plugins.find(item => item.installed && item.sidebar?.provides.includes(name))
+  }
+  let modelProvider = $derived(releaseId(provider('completion')?.manifest.id))
+  let contextProvider = $derived(!hidden && view === 'workspace' ? provider('context') : undefined)
+  let contextId = $derived(releaseId(contextProvider?.manifest.id))
+  let contextFrame: PluginFrame | undefined = $state()
   let frame: HTMLIFrameElement = $state()!
+  const session = crypto.randomUUID()
   let src = $state('')
   let problem = $state('')
   let port = $state.raw<MessagePort>()
   let sequence = 0
   const requests = new Map<number, (ok: boolean, value: unknown) => void>()
   export async function memoryService(service: Service, prompt: string) {
-    if (!port || id !== 'memory') throw Error('Память ещё загружается. Повторите отправку.')
+    if (!port || !descriptor?.provides.includes('context')) throw Error('Память ещё загружается. Повторите отправку.')
     const seq = ++sequence
     return new Promise((resolve, reject) => {
       const timer = window.setTimeout(() => {
@@ -36,18 +49,22 @@
     if (action === 'save') return saveData(id, data)
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Проверьте параметры действия плагина.')
     const args = data as Record<string, unknown>
-    if (id === 'models' && (action === 'model-list' || action === 'model-probe')) {
-      return invoke('release_model_request', { action: action === 'model-list' ? 'list' : 'probe', server: args.server, model: args.model })
+    if (descriptor?.provides.includes('completion') && (action === 'model-list' || action === 'model-probe')) {
+      return invoke('release_model_request', { provider: id, action: action === 'model-list' ? 'list' : 'probe', server: args.server, model: args.model })
     }
-    if ((id === 'chat' || id === 'memory') && modelEnabled && action === 'model-reply') {
-      return invoke('release_model_request', { action: 'reply', ...profile(), messages: args.messages })
+    if (modelProvider && action === 'model-reply') {
+      return invoke('release_model_request', { provider: modelProvider, consumer: id, action: 'reply', ...profile(modelProvider), messages: args.messages })
     }
-    if (id === 'chat' && memoryEnabled && memory && (action === 'memory-context' || action === 'memory-observe')) {
+    if (contextFrame && contextId && (action === 'memory-context' || action === 'memory-observe')) {
       if (typeof args.prompt !== 'string' || args.prompt.length > 65536) throw Error('Сообщение для памяти слишком велико.')
-      return memory(action === 'memory-context' ? 'context' : 'observe', args.prompt)
+      return contextFrame.memoryService(action === 'memory-context' ? 'context' : 'observe', args.prompt)
     }
-    if (id === 'autotests' && (action === 'qa-demo' || action === 'qa-project')) {
+    // Only the original API 1 package needs the built-in runner.
+    if (!descriptor?.worker && id === 'autotests' && (action === 'qa-demo' || action === 'qa-project')) {
       return invoke(action === 'qa-demo' ? 'release_qa_demo' : 'release_qa_project')
+    }
+    if (descriptor?.worker) {
+      return invoke('release_worker_call', { id, session, action, data })
     }
     throw Error('Действие недоступно. Проверьте подключённые плагины в настройках.')
   }
@@ -58,8 +75,8 @@
       if (event.origin !== 'null' || event.source !== frame?.contentWindow || event.data?.type !== 'msa-ready' || port) return
       clearTimeout(timer)
       try {
-        const init = { type: 'msa-init', id, dark, modelEnabled, memoryEnabled,
-          stored: readData(id), modelProfile: modelEnabled && (id === 'chat' || id === 'memory') ? profile() : { server: '', model: '' } }
+        const init = { type: 'msa-init', id, dark, view, modelEnabled: !!modelProvider, memoryEnabled: !!contextId,
+          stored: readData(id), modelProfile: modelProvider ? profile(modelProvider) : { server: '', model: '' } }
         const channel = new MessageChannel()
         port = channel.port1
         port.onmessage = async ({ data: request }) => {
@@ -89,6 +106,7 @@
       window.removeEventListener('message', connect)
       clearTimeout(timer)
       port?.close()
+      if (descriptor?.worker) void invoke('release_worker_close', { id, session }).catch(() => {})
       port = undefined
       for (const finish of requests.values()) finish(false, 'Вкладка плагина закрыта.')
     }
@@ -96,6 +114,9 @@
   $effect(() => { port?.postMessage({ type: 'msa-theme', dark }) })
 </script>
 
+{#if contextId && contextProvider}
+  <PluginFrame id={contextId} title={contextProvider.manifest.label + ' · сервис'} view="service" {dark} {plugins} bind:this={contextFrame} />
+{/if}
 {#if problem && !hidden}<p class="error-banner" role="alert">{problem}</p>{/if}
 {#if src}<iframe bind:this={frame} {src} {title} {hidden} sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer"></iframe>{/if}
 

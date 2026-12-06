@@ -75,7 +75,7 @@
       if (onPackageFile) {
         let header
         try { header = JSON.parse(source) } catch { throw Error('Файл не является корректным JSON.') }
-        if (header?.apiVersion === 1 && isPluginId(header.id)) {
+        if ([1, 2].includes(header?.apiVersion) && isPluginId(header.id)) {
           packageFile = { source, label: header.id }
           return
         }

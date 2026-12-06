@@ -1,0 +1,27 @@
+{
+  "iconPath": "M9 4H5v17h14V4h-4 M9 2h6v4H9z M8 13l3 3 5-6",
+  "target": "workspace",
+  "provides": [],
+  "uses": [
+    "completion",
+    "pick-file"
+  ],
+  "version": "1.1.0",
+  "worker": "worker.py",
+  "files": [
+    "runner.py",
+    "qa_login_check.py",
+    "auth_run.py",
+    "qa_suite.py",
+    "report_export.py",
+    "requirements.txt",
+    "demo_recorder.py",
+    "worker.py",
+    "studio_capture.js",
+    "studio_bridge.py",
+    "studio_core.py",
+    "studio_model.py",
+    "site_recorder.py",
+    "recorder.py"
+  ]
+}

@@ -9,6 +9,8 @@ export function importLegacyHistory(data: unknown): { selectedId: string; chats:
 export const chatStorageKey: string
 export function createChatPlugin(options: { storage: ChatStorage; model?: ChatModel }): {
   createConversation(): string
+  selectedConversation(): string
+  selectConversation(id: string): void
   listConversations(): Conversation[]
   getConversation(id: string): Conversation
   deleteConversation(id: string): void

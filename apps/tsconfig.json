@@ -1,6 +1,13 @@
 {
   "compilerOptions": {
     "target": "ES2022",
+    "paths": {
+      "mdast": ["./node_modules/@types/mdast"],
+      "remark-gfm": ["./node_modules/remark-gfm"],
+      "remark-parse": ["./node_modules/remark-parse"],
+      "unified": ["./node_modules/unified"],
+      "@codemirror/*": ["./node_modules/@codemirror/*"]
+    },
     "lib": ["ESNext", "DOM", "DOM.Iterable"],
     "useDefineForClassFields": true,
     "module": "ESNext",
@@ -13,5 +20,5 @@
     "strict": true,
     "noEmit": true
   },
-  "include": ["src/**/*.d.ts", "src/**/*.ts", "src/**/*.svelte"]
+  "include": ["src/**/*.d.ts", "src/**/*.ts", "src/**/*.svelte", "../plugins/*/ui.ts"]
 }

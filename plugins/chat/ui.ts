@@ -18,5 +18,5 @@ start('chat', ({ init, target, request, save }) => {
     getContext: (prompt: string) => request<string>('memory-context', {prompt}),
     observe: ({prompt}: {prompt: string}) => request<void>('memory-observe', {prompt}),
   } : undefined
-  mount(ChatPreview, {target, props: {storage, model, memory}})
+  mount(ChatPreview, {target, props: {storage, model, memory, view: init.view === 'settings' ? 'settings' : 'workspace', modelName: model ? init.modelProfile.model : ''}})
 })

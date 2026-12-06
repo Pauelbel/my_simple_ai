@@ -61,7 +61,7 @@ function read(storage) {
     if (chats.some(item => !item) || skills.some(item => !item) ||
         new Set(chats.map(item => item.id)).size !== chats.length ||
         new Set(skills.map(item => item.id)).size !== skills.length) throw Error()
-    return { version: 1, chats, skills }
+    return { version: 1, chats, skills, selectedId: chats.some(chat => chat.id === saved.selectedId) ? saved.selectedId : undefined }
   } catch {
     // Refuse to overwrite an unreadable or newer store.
     throw Error('Хранилище чата повреждено или имеет неподдерживаемый формат.')
@@ -92,12 +92,18 @@ export function createChatPlugin({ storage, model } = {}) {
 
   return {
     createConversation() {
-      return change(({ chats }) => {
+      return change(state => {
+        const { chats } = state
         if (chats.length >= maxItems) throw Error('Достигнут предел числа диалогов.')
         const id = globalThis.crypto.randomUUID()
         chats.push({ id, draft: '', messages: [] })
+        state.selectedId = id
         return id
       })
+    },
+    selectedConversation: () => read(storage).selectedId ?? '',
+    selectConversation(id) {
+      change(state => { locate(state.chats, id); state.selectedId = id })
     },
     listConversations: () => read(storage).chats,
     getConversation: id => locate(read(storage).chats, id),

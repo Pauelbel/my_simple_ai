@@ -1,6 +1,12 @@
 html.plugin-frame {
   display: block;
 }
+.plugin-frame .plugin-workspace {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  min-width: 0;
+}
 .plugin-frame body {
   overflow: auto;
   height: 100%;

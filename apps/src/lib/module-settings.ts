@@ -6,7 +6,14 @@ export type ModulePackage = {
   setting: { label: string; default: boolean }
 }
 
-export type InstalledModule = { manifest: ModulePackage; installed: boolean; value: boolean; version?: string }
+export type PluginInterface = {
+  target: 'settings' | 'workspace'
+  iconPath: string
+  provides: string[]
+  uses: string[]
+  worker?: string
+}
+export type InstalledModule = { sidebar?: PluginInterface; manifest: ModulePackage; installed: boolean; value: boolean; version?: string }
 
 export const moduleRegistryKey = 'my-simple-ai.module-registry.v1'
 export const maxModuleSize = 32768

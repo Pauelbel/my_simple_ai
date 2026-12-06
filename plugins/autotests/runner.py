@@ -12,14 +12,15 @@ from report_export import export, run_details
 HERE = Path(__file__).resolve().parent
 
 
-def run(project, selected, channel="msedge", timeout=180, failure_media=True, selected_only=False):
+def run(project, selected, channel="msedge", timeout=180, failure_media=True, selected_only=False,
+        *, standalone=False, headed=False):
     """Run named files only and keep results for each invocation separate."""
     from qa_suite import ScenarioLibrary, atomic_text
     project = Path(project).resolve(strict=True)
     library = ScenarioLibrary(project)
     roles = {entry["file"]: entry["role"] for entry in library.list()}
     files = list(dict.fromkeys(selected))
-    if not files or any(roles.get(name) != "test" for name in files):
+    if not files or any(name not in roles or (not standalone and roles[name] != "test") for name in files):
         raise ValueError("Choose one or more existing test scenario filenames, not hooks.")
     paths = [library.path(name) for name in files]
     runs = project / "runs"
@@ -46,6 +47,13 @@ def run(project, selected, channel="msedge", timeout=180, failure_media=True, se
             "--alluredir", str(result_dir)]
     if channel != "bundled":
         args += ["--browser-channel", channel]
+    if headed:
+        args.append("--headed")
+    if standalone:
+        env.pop("QA_RECORDER_DATA_DIR", None)
+        if files == ["login_flow.py"]:
+            env["QA_LOGIN_FLOW"] = str(paths[0])
+            paths = [HERE / "qa_login_check.py"]
     if failure_media:
         args.append("--qa-failure-artifacts")
     if selected_only:

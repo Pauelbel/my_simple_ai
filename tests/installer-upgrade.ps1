@@ -2,7 +2,7 @@
 param([Parameter(Mandatory)][string]$Installer)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:RUNNER_OS -ne 'Windows' -or $env:RELEASE_TAG -notin 'v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.3.0', 'v1.3.1') {
+    $env:RUNNER_OS -ne 'Windows' -or $env:RELEASE_TAG -notin 'v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.3.0', 'v1.3.1', 'v1.3.2') {
     throw 'This installation test requires the disposable GitHub-hosted Windows release runner.'
 }
 $candidate = (Resolve-Path -LiteralPath $Installer).Path
@@ -44,9 +44,9 @@ function Initialize-WebView {
 
 function Install-Version([string]$Setup, [string]$Expected) {
     # The renamed updater must rediscover the existing, non-default install path without /D.
-    $renamed = $Expected -eq '1.3.1'
+    $renamed = [version]$Expected -ge [version]'1.3.1'
     $product = if ($renamed) { 'Simple Harness' } else { 'My Simple AI' }
-    $options = if ($renamed) { '/S /UPDATE' } else { "/S /D=$destination" }
+    $options = if ($renamed -and $Expected -eq $newVersion) { '/S /UPDATE' } else { "/S /D=$destination" }
     $process = Start-Process -FilePath $Setup -ArgumentList $options -PassThru -WindowStyle Hidden
     if (-not $process.WaitForExit(120000)) { $process.Kill($true); throw "Installer timed out: $Expected" }
     if ($process.ExitCode -ne 0) { throw "Installer $Expected failed with exit code $($process.ExitCode)" }
@@ -132,7 +132,7 @@ function Assert-NoteOpens([string]$Exe, [string]$Expected) {
         } until ($cdp -or [DateTime]::UtcNow -gt $deadline)
         if (-not $cdp) {
             Assert-AccessibleNote $app
-            if ($Expected -in '1.1.1', '1.2.0', '1.3.0', '1.3.1') {
+            if ($Expected -in '1.1.1', '1.2.0', '1.3.0', '1.3.1', '1.3.2') {
                 $required = switch ($Expected) {
                     '1.1.1' { 'Модели', 'Чат и навыки', 'Память', 'Автотесты' }
                     '1.2.0' { 'Чат и навыки', 'Автотесты' }
@@ -153,7 +153,7 @@ function Assert-NoteOpens([string]$Exe, [string]$Expected) {
                     Start-Sleep -Milliseconds 250
                 } while ([DateTime]::UtcNow -lt $deadline)
                 if ($Expected -ne '1.1.1' -and ('Модели' -in $names -or 'Память' -in $names)) { throw 'Settings-only plugins must stay in Settings.' }
-                if ($Expected -in '1.3.0', '1.3.1' -and ('Автотесты' -in $names -or 'Чат и навыки' -in $names)) { throw 'Obsolete workspaces survived the upgrade.' }
+                if ($Expected -in '1.3.0', '1.3.1', '1.3.2' -and ('Автотесты' -in $names -or 'Чат и навыки' -in $names)) { throw 'Obsolete workspaces survived the upgrade.' }
                 if ($missing.Count) { throw "Missing plugin buttons in the upgraded notebook: $missing" }
             }
             Write-Host "Installed $Expected displayed the note title and Markdown body through UI Automation."
@@ -178,7 +178,7 @@ const [port, title, content, version, target] = process.argv.slice(2)
       const rail = page.getByRole('navigation', {name: 'Разделы приложения'})
       await page.getByRole('button', {name: 'Настройки', exact: true}).click()
       await nav.getByRole('button', {name: 'Плагины', exact: true}).click()
-      const compact = ['1.3.0', '1.3.1'].includes(version)
+      const compact = ['1.3.0', '1.3.1', '1.3.2'].includes(version)
       const plugins = compact ? ['Модели', 'Чат', 'Память'] : ['Модели', 'Чат и навыки', 'Память', 'Автотесты']
       for (const name of plugins) {
         const row = page.locator('.plugin-row').filter({has: page.getByText(name, {exact:true})})
@@ -210,8 +210,9 @@ const [port, title, content, version, target] = process.argv.slice(2)
 }
 
 $newVersion = $env:RELEASE_TAG.Substring(1)
-$oldVersion = @{ '1.3.1' = '1.3.0'; '1.3.0' = '1.2.0'; '1.2.0' = '1.1.1'; '1.1.1' = '1.1.0'; '1.1.0' = '1.0.0' }[$newVersion]
+$oldVersion = @{ '1.3.2' = '1.3.1'; '1.3.1' = '1.3.0'; '1.3.0' = '1.2.0'; '1.2.0' = '1.1.1'; '1.1.1' = '1.1.0'; '1.1.0' = '1.0.0' }[$newVersion]
 $baselineHashes = @{
+    '1.3.1' = 'a16a2bd4738886e4518c28a1cc9bad21dbe1ba62eb2421d4c0b9f78a7e5e8622'
     '1.3.0' = '8ada241e490e4369b8415e2be105176c7aaeadecb1c3a07d61a81ee5482b3e7c'
     '1.2.0' = '09dbcb43e97a00c8bf9e6dfc5890369b319a11d5c3e93edf4a8add918afae910'
     '1.1.1' = '8c802cba193e0374f9ed9016328cb75f829e8c47a0096a7b4d5cb24b00736a5f'
@@ -220,7 +221,8 @@ $baselineHashes = @{
 }
 $previous = Join-Path $work.FullName "$oldVersion-setup.exe"
 Initialize-WebView
-$asset = "https://github.com/Pauelbel/simple_harness/releases/download/v$oldVersion/My-Simple-AI_windows-x86_64-setup.exe"
+$prefix = if ($oldVersion -eq '1.3.1') { 'Simple-Harness' } else { 'My-Simple-AI' }
+$asset = "https://github.com/Pauelbel/simple_harness/releases/download/v$oldVersion/${prefix}_windows-x86_64-setup.exe"
 Invoke-WebRequest -Uri $asset -OutFile $previous -MaximumRetryCount 3
 if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $baselineHashes[$oldVersion]) {
     throw "The downloaded $oldVersion installer differs from the published baseline."
@@ -231,17 +233,17 @@ $note = Join-Path $notes 'upgrade.md'
 $settings = Join-Path $prefs 'notes-root.json'
 [IO.File]::WriteAllText($note, "# $title`n`n$content`n")
 [IO.File]::WriteAllText($settings, (ConvertTo-Json -InputObject $notes -Compress))
-if ($oldVersion -in '1.1.0', '1.1.1', '1.2.0', '1.3.0') {
+if ($oldVersion -in '1.1.0', '1.1.1', '1.2.0', '1.3.0', '1.3.1') {
     # Recreate receipts using the signed catalog that matches the previous release assets.
     $receiptDir = New-Item -ItemType Directory -Path (Join-Path $local 'plugins/packages-v3') -Force
     $fixture = switch ($oldVersion) {
-        '1.3.0' { '../plugins/catalog-desktop.signed.json' }
+        { $_ -in '1.3.0', '1.3.1' } { '../plugins/catalog-desktop.signed.json' }
         '1.2.0' { '../tests/catalog-workspaces.signed.json' }
         default { '../tests/catalog-v3.signed.json' }
     }
     $catalog = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path $fixture)))
     $ids = @('models', 'chat', 'memory')
-    if ($oldVersion -ne '1.3.0') { $ids += 'autotests' }
+    if ($oldVersion -notin '1.3.0', '1.3.1') { $ids += 'autotests' }
     foreach ($id in $ids) {
         $oldPackage = Join-Path $work.FullName "$id.json"
         Invoke-WebRequest -Uri "https://github.com/Pauelbel/simple_harness/releases/download/v$oldVersion/msa-$id.json" -OutFile $oldPackage -MaximumRetryCount 3
@@ -252,7 +254,18 @@ if ($oldVersion -in '1.1.0', '1.1.1', '1.2.0', '1.3.0') {
 }
 Assert-NoteOpens $oldExe $oldVersion
 $before = (Get-FileHash -LiteralPath $note).Hash
+if ($newVersion -eq '1.3.2') {
+    . "$PSScriptRoot\installer-icons.ps1"
+    $pins = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+    $icons = New-IconFixture $oldExe $pins 'HKCU:\Control Panel\NotifyIconSettings'
+}
 $newExe = Install-Version $candidate $newVersion
+if ($newVersion -eq '1.3.2') {
+    $desktop = [Environment]::GetFolderPath('DesktopDirectory')
+    $programs = [Environment]::GetFolderPath('Programs')
+    $uninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Simple Harness'
+    Assert-InstalledIcons $newExe $desktop $programs $uninstall $icons (Resolve-Path 'src-tauri/icons/icon.ico').Path
+}
 if ($newExe -ne $oldExe -or (Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json) -ne $notes -or
     (Get-FileHash -LiteralPath $note).Hash -ne $before) { throw 'Upgrade changed the install path, note directory or saved Markdown.' }
 Assert-NoteOpens $newExe $newVersion

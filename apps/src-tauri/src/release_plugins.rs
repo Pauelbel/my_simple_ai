@@ -33,8 +33,8 @@ fn supported(id: &str) -> bool {
 }
 
 const CONTEXT: &[u8] = b"my-simple-ai:plugin-catalog:v3\0";
-const CATALOG: &str = "https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/heads/master/plugins/catalog-desktop.signed.json";
-const TAGS: &str = "https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/tags";
+const CATALOG: &str = "https://raw.githubusercontent.com/Pauelbel/simple_harness/refs/heads/master/plugins/catalog-desktop.signed.json";
+const TAGS: &str = "https://raw.githubusercontent.com/Pauelbel/simple_harness/refs/tags";
 const MAX_CATALOG: usize = 64 * 1024;
 const MAX_PACKAGE: usize = 2 * 1024 * 1024;
 const MAX_RECEIPT: usize = (MAX_PACKAGE.div_ceil(3) + MAX_CATALOG.div_ceil(3)) * 4 + 128;

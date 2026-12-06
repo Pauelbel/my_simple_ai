@@ -198,7 +198,7 @@ $baselineHashes = @{
 }
 $previous = Join-Path $work.FullName "$oldVersion-setup.exe"
 Initialize-WebView
-$asset = "https://github.com/Pauelbel/my_simple_ai/releases/download/v$oldVersion/My-Simple-AI_windows-x86_64-setup.exe"
+$asset = "https://github.com/Pauelbel/simple_harness/releases/download/v$oldVersion/My-Simple-AI_windows-x86_64-setup.exe"
 Invoke-WebRequest -Uri $asset -OutFile $previous -MaximumRetryCount 3
 if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $baselineHashes[$oldVersion]) {
     throw "The downloaded $oldVersion installer differs from the published baseline."
@@ -216,7 +216,7 @@ if ($oldVersion -in '1.1.0', '1.1.1', '1.2.0') {
     $catalog = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path "../tests/$fixture")))
     foreach ($id in 'models', 'chat', 'memory', 'autotests') {
         $oldPackage = Join-Path $work.FullName "$id.json"
-        Invoke-WebRequest -Uri "https://github.com/Pauelbel/my_simple_ai/releases/download/v$oldVersion/msa-$id.json" -OutFile $oldPackage -MaximumRetryCount 3
+        Invoke-WebRequest -Uri "https://github.com/Pauelbel/simple_harness/releases/download/v$oldVersion/msa-$id.json" -OutFile $oldPackage -MaximumRetryCount 3
         $package = [Convert]::ToBase64String([IO.File]::ReadAllBytes($oldPackage))
         $receipt = @{ enabled = $true; catalog = $catalog; package = $package } | ConvertTo-Json -Compress
         [IO.File]::WriteAllText((Join-Path $receiptDir.FullName "$id.json"), $receipt)

@@ -11,8 +11,8 @@ use std::{
 use tauri::{AppHandle, Manager, State};
 
 const SIGNING_CONTEXT: &[u8] = b"my-simple-ai:plugin-catalog:v2\0";
-const CATALOG: &str = "https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/heads/master/plugins/catalog-v2.signed.json";
-const TAGS: &str = "https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/tags";
+const CATALOG: &str = "https://raw.githubusercontent.com/Pauelbel/simple_harness/refs/heads/master/plugins/catalog-v2.signed.json";
+const TAGS: &str = "https://raw.githubusercontent.com/Pauelbel/simple_harness/refs/tags";
 const MAX_DOWNLOAD: usize = 64 * 1024;
 const MAX_STORE: usize = 192 * 1024;
 const BAD_SIGNATURE: &str = "Не удалось проверить подпись каталога плагинов.";

@@ -99,7 +99,7 @@ fn chat_payload_is_bounded_and_only_forwards_dialogue_text() {
 #[test]
 #[ignore = "read-only smoke against a public GitHub tag; opt in"]
 fn live_tag_download_uses_native_transport() {
-    let url = "https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/tags/v1.0.0/plugins/catalog.json";
+    let url = "https://raw.githubusercontent.com/Pauelbel/simple_harness/refs/tags/v1.0.0/plugins/catalog.json";
     let bytes = tauri::async_runtime::block_on(download(url)).unwrap();
     let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(value["schemaVersion"], 1);

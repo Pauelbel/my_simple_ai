@@ -7,8 +7,8 @@ import { pathToFileURL } from 'node:url'
 const require = createRequire(new URL('../../apps/package.json', import.meta.url))
 const { chromium } = require('playwright-core')
 const { createServer } = await import(pathToFileURL(require.resolve('vite')).href)
-const feedUrl = 'https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/heads/master/plugins/catalog-v2.signed.json'
-const releaseUrl = 'https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/tags/plugin-models-v0.1.0/plugins/models/plugin.json'
+const feedUrl = 'https://raw.githubusercontent.com/Pauelbel/simple_harness/refs/heads/master/plugins/catalog-v2.signed.json'
+const releaseUrl = 'https://raw.githubusercontent.com/Pauelbel/simple_harness/refs/tags/plugin-models-v0.1.0/plugins/models/plugin.json'
 const { publicKey, privateKey } = generateKeyPairSync('ed25519')
 const wrong = generateKeyPairSync('ed25519').privateKey
 const descriptor = JSON.stringify({ apiVersion: 1, id: 'models', version: '0.1.0',

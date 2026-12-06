@@ -2,7 +2,7 @@
 
 Локальный блокнот для Windows x64. Заметки хранятся в Markdown, без аккаунта и облака.
 
-[Скачать установщик Windows x64](https://github.com/Pauelbel/my_simple_ai/releases/latest/download/My-Simple-AI_windows-x86_64-setup.exe)
+[Скачать установщик Windows x64](https://github.com/Pauelbel/simple_harness/releases/latest/download/My-Simple-AI_windows-x86_64-setup.exe)
 
 ## Что входит в базу
 

@@ -15,7 +15,7 @@ const digest = text => createHash('sha256').update(text).digest('hex')
 const entry = { id: shape.id, version: shape.version, sha256: digest(payload) }
 
 test('a package is pinned to one versioned release path and is not accepted just by its label', async () => {
-  const expectUrl = 'https://raw.githubusercontent.com/Pauelbel/my_simple_ai/refs/tags/plugin-models-v0.1.0/plugins/models/plugin.json'
+  const expectUrl = 'https://raw.githubusercontent.com/Pauelbel/simple_harness/refs/tags/plugin-models-v0.1.0/plugins/models/plugin.json'
   assert.equal(pluginPackageUrl(entry), expectUrl)
   assert.deepEqual(await loadPluginPackage(entry, async (url, options) => {
     assert.equal(url, expectUrl)
